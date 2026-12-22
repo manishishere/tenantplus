@@ -1,3 +1,5 @@
+from .models import ConditionChecklist
+from .serializers import ChecklistSerializer
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -103,3 +105,34 @@ class InspectionDetailView(APIView):
 
         inspection.save()
         return Response(InspectionDetailSerializer(inspection).data, status=status.HTTP_200_OK)
+
+
+class ChecklistView(APIView):
+    """Save private condition notes for a specific tenancy and inspection phase."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get_lookup(self, request, agreement_id, phase):
+        from django.db.models import Q
+        from django.http import Http404
+        from agreements.models import Agreement
+
+        if phase not in {'move_in', 'move_out'}:
+            raise Http404
+        agreement = get_object_or_404(
+            Agreement.objects.filter(Q(landlord=request.user) | Q(tenant=request.user)),
+            id=agreement_id, status__in=[Agreement.STATUS_ACTIVE, Agreement.STATUS_EXPIRED, Agreement.STATUS_TERMINATED],
+        )
+        return {'agreement': agreement, 'author': request.user, 'phase': phase}
+
+    def get(self, request, agreement_id, phase):
+        lookup = self.get_lookup(request, agreement_id, phase)
+        record = ConditionChecklist.objects.filter(**lookup).values('items', 'updated_at').first()
+        return Response(record or {'items': [], 'updated_at': None})
+
+    def put(self, request, agreement_id, phase):
+        lookup = self.get_lookup(request, agreement_id, phase)
+        serializer = ChecklistSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        record, _ = ConditionChecklist.objects.update_or_create(**lookup, defaults=serializer.validated_data)
+        return Response({'items': record.items, 'updated_at': record.updated_at})

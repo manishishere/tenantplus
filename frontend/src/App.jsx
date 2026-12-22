@@ -1,32 +1,32 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { useAuth } from './context/AuthContext';
+import { lazy, Suspense } from 'react';
 import { ThemeProvider } from './context/ThemeContext';
-import Login from './pages/Auth/Login';
-import Register from './pages/Auth/Register';
-import VerifyEmail from './pages/Auth/VerifyEmail';
 import ProtectedRoute from './components/ProtectedRoute';
-import DashboardLayout from './components/Layout/DashboardLayout';
-import Properties from './pages/Dashboard/Properties';
-import DashboardOverview from './pages/Dashboard/DashboardOverview';
-import AgreementsList from './pages/Dashboard/AgreementsList';
-import ApplicationsList from './pages/Dashboard/ApplicationsList';
 import LandingPage from './pages/Public/LandingPage';
-import EsewaVerify from './pages/Payment/EsewaVerify';
-import EsewaFailure from './pages/Payment/EsewaFailure';
-import InspectionChecklist from './pages/Dashboard/InspectionChecklist';
-import Maintenance from './pages/Dashboard/Maintenance';
-import Utilities from './pages/Dashboard/Utilities';
-import Settings from './pages/Dashboard/Settings';
-import ChatHub from './pages/Dashboard/ChatHub';
-import AiRightsChatbot from './components/AiRightsChatbot';
 import ErrorBoundary from './components/ErrorBoundary';
-import './index.css';
+const Login = lazy(() => import('./pages/Auth/Login'));
+const Register = lazy(() => import('./pages/Auth/Register'));
+const VerifyEmail = lazy(() => import('./pages/Auth/VerifyEmail'));
+const DashboardLayout = lazy(() => import('./components/Layout/DashboardLayout'));
+const Properties = lazy(() => import('./pages/Dashboard/Properties'));
+const DashboardOverview = lazy(() => import('./pages/Dashboard/DashboardOverview'));
+const AgreementsList = lazy(() => import('./pages/Dashboard/AgreementsList'));
+const ApplicationsList = lazy(() => import('./pages/Dashboard/ApplicationsList'));
+const EsewaVerify = lazy(() => import('./pages/Payment/EsewaVerify'));
+const EsewaFailure = lazy(() => import('./pages/Payment/EsewaFailure'));
+const InspectionChecklist = lazy(() => import('./pages/Dashboard/InspectionChecklist'));
+const Maintenance = lazy(() => import('./pages/Dashboard/Maintenance'));
+const Utilities = lazy(() => import('./pages/Dashboard/Utilities'));
+const Settings = lazy(() => import('./pages/Dashboard/Settings'));
+const ChatHub = lazy(() => import('./pages/Dashboard/ChatHub'));
+const AiRightsChatbot = lazy(() => import('./components/AiRightsChatbot'));
 
 function App() {
   return (
     <ThemeProvider>
       <ErrorBoundary>
         <BrowserRouter>
+          <Suspense fallback={<p className="page-loading" role="status">Loading…</p>}>
           <Routes>
             {/* Public Landing Page */}
             <Route path="/" element={<LandingPage />} />
@@ -38,7 +38,7 @@ function App() {
             <Route 
               path="/verify-email" 
               element={
-                <ProtectedRoute allowUnverified={true}>
+                <ProtectedRoute>
                   <VerifyEmail />
                 </ProtectedRoute>
               } 
@@ -94,8 +94,8 @@ function App() {
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
           
-          {/* Global AI Rights Chatbot */}
-          <AiRightsChatbot />
+          </Suspense>
+          <Suspense fallback={null}><AiRightsChatbot /></Suspense>
         </BrowserRouter>
       </ErrorBoundary>
     </ThemeProvider>

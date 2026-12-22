@@ -1,16 +1,16 @@
 from datetime import timedelta
-import smtplib
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.http import HttpResponse
-from django.test import RequestFactory, TestCase
+from django.core import mail
+from django.core.cache import cache
+from django.test import TestCase
 from django.utils import timezone
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIRequestFactory, APITestCase, force_authenticate
 
 
 from .models import EmailVerificationOTP, PasswordResetToken
-from .views import PasswordResetRequestView, RegisterView, ResendOTPView, VerifyEmailView
+from .views import RegisterView, ResendOTPView, VerifyEmailView
 
 
 class AccountsModelTests(TestCase):
@@ -20,18 +20,18 @@ class AccountsModelTests(TestCase):
         """A created user should store a hashed password and not the raw password."""
         user = get_user_model().objects.create_user(
             email='tenant@example.com',
-            password='secret123',
+            password='Unique-Sample-73',
             full_name='Test Tenant',
             role='tenant',
         )
-        self.assertTrue(user.check_password('secret123'))
-        self.assertNotEqual(user.password, 'secret123')
+        self.assertTrue(user.check_password('Unique-Sample-73'))
+        self.assertNotEqual(user.password, 'Unique-Sample-73')
 
     def test_password_reset_token_expiration(self):
         """A token should be marked expired once its lifetime has passed."""
         user = get_user_model().objects.create_user(
             email='landlord@example.com',
-            password='secret123',
+            password='Unique-Sample-73',
             full_name='Test Landlord',
             role='landlord',
         )
@@ -44,7 +44,7 @@ class AccountsModelTests(TestCase):
         """A newly created user should inherit the default tenant role."""
         user = get_user_model().objects.create_user(
             email='new-user@example.com',
-            password='secret123',
+            password='Unique-Sample-73',
             full_name='New User',
         )
         self.assertEqual(user.role, 'tenant')
@@ -61,16 +61,16 @@ class RegisterSerializerTests(TestCase):
             'full_name': 'Tenant User',
             'email': 'tenant2@example.com',
             'phone': '1234567890',
-            'password': 'secret123',
-            'password2': 'secret123',
+            'password': 'Unique-Sample-73',
+            'password2': 'Unique-Sample-73',
             'role': 'tenant',
         })
         landlord_serializer = RegisterSerializer(data={
             'full_name': 'Landlord User',
             'email': 'landlord2@example.com',
             'phone': '1234567890',
-            'password': 'secret123',
-            'password2': 'secret123',
+            'password': 'Unique-Sample-73',
+            'password2': 'Unique-Sample-73',
             'role': 'landlord',
         })
 
@@ -85,8 +85,8 @@ class RegisterSerializerTests(TestCase):
             'full_name': 'Tenant Typo',
             'email': 'tenant-typo@example.com',
             'phone': '1234567890',
-            'password': 'secret123',
-            'password2': 'secret123',
+            'password': 'Unique-Sample-73',
+            'password2': 'Unique-Sample-73',
             'role': 'tentant',
         })
 
@@ -101,8 +101,8 @@ class RegisterSerializerTests(TestCase):
             'full_name': 'Admin User',
             'email': 'admin2@example.com',
             'phone': '1234567890',
-            'password': 'secret123',
-            'password2': 'secret123',
+            'password': 'Unique-Sample-73',
+            'password2': 'Unique-Sample-73',
             'role': 'admin',
         })
 
@@ -117,7 +117,7 @@ class EmailVerificationOTPTests(TestCase):
         self.factory = APIRequestFactory()
         self.user = get_user_model().objects.create_user(
             email='verify@example.com',
-            password='secret123',
+            password='Unique-Sample-73',
             full_name='Verify User',
             role='tenant',
         )
@@ -132,15 +132,15 @@ class EmailVerificationOTPTests(TestCase):
     @patch('accounts.views._send_verification_otp_email')
     def test_register_view_creates_email_verification_otp(self, mocked_send_email):
         """Registration should create and send an email verification OTP."""
-        mocked_send_email.return_value = (True, None)
+        mocked_send_email.return_value = True
         request = self.factory.post(
             '/api/accounts/register/',
             {
                 'full_name': 'New Tenant',
                 'email': 'new-tenant@example.com',
                 'phone': '1234567890',
-                'password': 'secret123',
-                'password2': 'secret123',
+                'password': 'Unique-Sample-73',
+                'password2': 'Unique-Sample-73',
                 'role': 'tenant',
             },
             format='json',
@@ -196,3 +196,101 @@ class EmailVerificationOTPTests(TestCase):
         self.assertEqual(response.data['detail'], 'Email is already verified.')
 
 
+class AccountFlowTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.password = 'A-secret-test-847'
+        self.payload = {
+            'full_name': 'Pema Test', 'role': 'tenant', 'email': 'Pema@example.test',
+            'password': self.password, 'password2': self.password,
+        }
+
+    def post(self, path, data=None):
+        return self.client.post(f'/api/accounts/{path}/', data or {}, format='json')
+
+    def register(self):
+        response = self.post('register', self.payload)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.client.credentials(HTTP_AUTHORIZATION='Bearer ' + response.data['tokens']['access'])
+        return get_user_model().objects.get(email='pema@example.test')
+
+    def test_signup_requires_unique_email_and_valid_role_even_if_unverified(self):
+        user = self.register()
+        result = self.post('register', dict(self.payload, role='admin', full_name='Different'))
+        self.assertEqual(result.status_code, 400)
+        self.assertIn('role', result.data)
+        self.assertIn('email', result.data)
+        user.refresh_from_db()
+        self.assertEqual((user.role, user.full_name), ('tenant', 'Pema Test'))
+
+    def test_password_validators_run_on_registration(self):
+        result = self.post('register', dict(self.payload, password='secret123', password2='secret123'))
+        self.assertEqual(result.status_code, 400)
+        self.assertIn('password', result.data)
+
+    def test_verification_is_required_and_code_is_single_use(self):
+        user = self.register()
+        user.email_otps.update(otp='477230')
+        self.assertEqual(self.client.get('/api/accounts/profile/').status_code, 200)
+        self.assertEqual(self.client.get('/api/applications/').status_code, 403)
+        self.assertEqual(self.post('verify-email', {'otp': '123456'}).status_code, 400)
+        response = self.post('resend-otp')
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('code', response.data)
+        otp = user.email_otps.get(is_used=False).otp
+        self.assertIn(otp, mail.outbox[-1].body)
+        self.assertEqual(self.post('verify-email', {'otp': otp}).status_code, 200)
+        self.assertEqual(self.post('verify-email', {'otp': otp}).status_code, 400)
+        self.assertEqual(self.client.get('/api/applications/').status_code, 200)
+
+    def test_email_change_uses_separate_code_and_checks_new_address(self):
+        user = self.register()
+        self.post('verify-email', {'otp': user.email_otps.get().otp})
+        change = {'new_email': 'new@example.test'}
+        self.assertEqual(self.post('request-email-change', change).status_code, 200)
+        self.assertEqual(mail.outbox[-1].to, [change['new_email']])
+        code = user.email_otps.get(is_used=False).otp
+        self.assertEqual(self.post('verify-email', {'otp': code}).status_code, 400)
+        self.assertEqual(self.post('confirm-email-change', dict(change, otp=code)).status_code, 200)
+        user.refresh_from_db()
+        self.assertEqual(user.email, change['new_email'])
+
+    def test_refresh_rotates_cookie_and_logout_revokes_it(self):
+        self.register()
+        first = self.client.cookies['refresh_token'].value
+        rotated = self.post('token/refresh')
+        self.assertEqual(rotated.status_code, 200)
+        second = self.client.cookies['refresh_token'].value
+        self.assertNotEqual(first, second)
+        self.client.cookies['refresh_token'] = first
+        self.assertEqual(self.post('token/refresh').status_code, 401)
+        self.client.cookies['refresh_token'] = second
+        self.assertEqual(self.post('logout').status_code, 204)
+        self.client.cookies['refresh_token'] = second
+        self.assertEqual(self.post('token/refresh').status_code, 401)
+
+    def test_password_reset_revokes_sessions_and_token(self):
+        user = self.register()
+        result = self.post('password-reset/request', {'email': user.email})
+        self.assertEqual(result.status_code, 200)
+        token = mail.outbox[-1].body.split('\n\n')[2]
+        self.assertNotEqual(PasswordResetToken.objects.get().token, token)
+        new_password = 'New-Test-Password-890!'
+        reset = {'token': token, 'new_password': new_password, 'new_password2': new_password}
+        self.assertEqual(self.post('password-reset/confirm', reset).status_code, 200)
+        self.assertEqual(self.post('password-reset/confirm', reset).status_code, 400)
+        self.assertEqual(self.post('token/refresh').status_code, 401)
+        self.assertEqual(self.client.get('/api/accounts/profile/').status_code, 401)
+        self.assertEqual(self.post('login', {'email': user.email, 'password': new_password}).status_code, 200)
+
+    def test_only_admin_can_send_diagnostic_mail(self):
+        target = {'email': 'mail@example.test'}
+        self.assertEqual(self.post('test-email', target).status_code, 401)
+        user = self.register()
+        self.post('verify-email', {'otp': user.email_otps.get().otp})
+        self.assertEqual(self.post('test-email', target).status_code, 403)
+        self.assertEqual(len(mail.outbox), 1)
+        self.client.force_authenticate(get_user_model().objects.create_superuser('admin@example.test'))
+        self.assertEqual(self.post('test-email', target).status_code, 200)
+        self.assertEqual(len(mail.outbox), 2)

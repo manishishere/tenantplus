@@ -1,7 +1,8 @@
-import { useAuth } from '../../context/AuthContext';
-import TenantOverview from './TenantOverview';
-import LandlordOverview from './LandlordOverview';
-import AdminOverview from './AdminOverview';
+import { lazy } from 'react';
+import { useAuth } from '../../context/useAuth';
+const TenantOverview = lazy(() => import('./TenantOverview'));
+const LandlordOverview = lazy(() => import('./LandlordOverview'));
+const AdminOverview = lazy(() => import('./AdminOverview'));
 
 export default function DashboardOverview() {
   const { user, role, isInitializing } = useAuth();
@@ -27,6 +28,6 @@ export default function DashboardOverview() {
     return <AdminOverview />;
   }
 
-  return <LandlordOverview />;
+  return <p role="alert">Unknown account role. Please contact an administrator.</p>;
 }
 

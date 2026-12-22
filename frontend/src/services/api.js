@@ -1,102 +1,56 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
-
-// Create a robust Axios instance
-const api = axios.create({
-  baseURL: API_BASE_URL,
-  timeout: 60000, // 60s timeout to gracefully accommodate Render backend cold starts
-  withCredentials: true, // Crucial for HTTP-only JWT cookies
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-  },
-});
-
-// Event target to broadcast global auth events (like forced logout)
+const baseURL = import.meta.env.VITE_API_BASE_URL || '/api';
+const api = axios.create({ baseURL, timeout: 60000, withCredentials: true });
 export const authEventEmitter = new EventTarget();
 
-// Request Interceptor: automatically append Authorization: Bearer <token>
-api.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('access_token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
-
-// Variables for token refresh queuing
-let isRefreshing = false;
-let failedQueue = [];
-
-const processQueue = (error, token = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else {
-      prom.resolve(token);
-    }
-  });
-  failedQueue = [];
-};
-
-// Response Interceptor for global error handling and silent token refresh
-api.interceptors.response.use(
-  (response) => response,
-  async (error) => {
-    const originalRequest = error.config;
-    
-    // Check if error is 401 and we haven't retried yet
-    if (error.response && error.response.status === 401 && !originalRequest._retry) {
-      const isLoginRoute = originalRequest.url === '/accounts/login/' || originalRequest.url.endsWith('/accounts/login/');
-      const isRegisterRoute = originalRequest.url === '/accounts/register/' || originalRequest.url.endsWith('/accounts/register/');
-      const isRefreshRoute = originalRequest.url === '/accounts/token/refresh/' || originalRequest.url.endsWith('/accounts/token/refresh/');
-      
-      // Don't intercept auth attempts
-      if (isLoginRoute || isRegisterRoute || isRefreshRoute) {
-        return Promise.reject(error);
-      }
-
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then((token) => {
-            originalRequest.headers.Authorization = `Bearer ${token}`;
-            return api(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
-      originalRequest._retry = true;
-      isRefreshing = true;
-
-      try {
-        // Request new access token from backend using the HTTP-only refresh cookie
-        const refreshResponse = await axios.post(`${API_BASE_URL}/accounts/token/refresh/`, {}, { withCredentials: true });
-        const newToken = refreshResponse.data.access;
-        
-        localStorage.setItem('access_token', newToken);
-        api.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
-        originalRequest.headers.Authorization = `Bearer ${newToken}`;
-        
-        processQueue(null, newToken);
-        return api(originalRequest);
-      } catch (refreshError) {
-        processQueue(refreshError, null);
-        localStorage.removeItem('access_token');
-        authEventEmitter.dispatchEvent(new Event('unauthorized'));
-        return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
-      }
-    }
-    
-    return Promise.reject(error);
+const publicAuth = /^\/accounts\/(login|register|logout|password-reset\/\w+|token\/refresh)\/?$/;
+api.interceptors.request.use(config => {
+  const token = localStorage.getItem('access_token');
+  if (token && !publicAuth.test(config.url)) {
+    config.headers.Authorization = 'Bearer ' + token;
+  } else {
+    delete config.headers.Authorization;
   }
-);
+  return config;
+});
+
+// A rotating refresh cookie can only be used once. Share one refresh across
+// simultaneous dashboard requests, and never replay a request after logout.
+let refreshing;
+async function refreshAccessToken(previousToken) {
+  try {
+    const { data } = await api.post('/accounts/token/refresh/');
+    if (localStorage.getItem('access_token') !== previousToken) {
+      throw new Error('Session changed.');
+    }
+    localStorage.setItem('access_token', data.access);
+    return data.access;
+  } catch (error) {
+    if ([401, 403].includes(error.response?.status) &&
+        localStorage.getItem('access_token') === previousToken) {
+      localStorage.removeItem('access_token');
+      authEventEmitter.dispatchEvent(new Event('unauthorized'));
+    }
+    throw error;
+  } finally {
+    refreshing = null;
+  }
+}
+
+api.interceptors.response.use(response => response, async error => {
+  const request = error.config;
+  const token = localStorage.getItem('access_token');
+  if (error.response?.status !== 401 || !request || request._retry || !token ||
+      publicAuth.test(request.url) || !request.headers.Authorization) {
+    throw error;
+  }
+  request._retry = true;
+  if (request.headers.Authorization === 'Bearer ' + token) {
+    refreshing ??= refreshAccessToken(token);
+    await refreshing;
+  }
+  return api(request);
+});
 
 export default api;

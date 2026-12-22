@@ -1,9 +1,9 @@
 from rest_framework import viewsets, permissions
 from rest_framework.decorators import action
 from django.http import HttpResponse
+from core.photos import photo_response
 from .models import UtilityBill, UtilityMeterReading
 from .serializers import UtilityBillSerializer, UtilityMeterReadingSerializer
-from core.permissions import IsLandlord, IsTenant
 from core.services.pdf_generator import generate_utility_bill_pdf
 
 class IsLandlordOrTenantReadOnly(permissions.BasePermission):
@@ -24,10 +24,13 @@ class UtilityBillViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
+        bills = UtilityBill.objects.select_related(
+            'agreement__property', 'agreement__landlord', 'agreement__tenant', 'agreement__renewal_proposed_by',
+        ).prefetch_related('readings')
         if user.role == 'landlord':
-            return UtilityBill.objects.filter(agreement__landlord=user)
+            return bills.filter(agreement__landlord=user)
         elif user.role == 'tenant':
-            return UtilityBill.objects.filter(agreement__tenant=user)
+            return bills.filter(agreement__tenant=user)
         return UtilityBill.objects.none()
 
     @action(detail=True, methods=['get'])
@@ -42,6 +45,10 @@ class UtilityBillViewSet(viewsets.ModelViewSet):
 class UtilityMeterReadingViewSet(viewsets.ModelViewSet):
     serializer_class = UtilityMeterReadingSerializer
     permission_classes = [IsLandlordOrTenantReadOnly]
+
+    @action(detail=True, methods=['get'])
+    def photo(self, request, pk=None):
+        return photo_response(self.get_object().image_proof)
 
     def get_queryset(self):
         user = self.request.user

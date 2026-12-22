@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from properties.models import Property
@@ -10,7 +12,7 @@ class PropertySummarySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Property
-        fields = ('id', 'title', 'district', 'rent_amount')
+        fields = ('id', 'title', 'district', 'rent_amount', 'landlord')
 
 
 class TenantSummarySerializer(serializers.Serializer):
@@ -48,15 +50,15 @@ class ApplicationDetailSerializer(serializers.ModelSerializer):
 class ApplicationCreateSerializer(serializers.ModelSerializer):
     """Writable serializer for new applications."""
 
-    property = serializers.PrimaryKeyRelatedField(queryset=Property.objects.all())
-    offered_rent_amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False, allow_null=True)
+    property = serializers.PrimaryKeyRelatedField(queryset=Property.objects.select_for_update().filter(landlord__is_active=True))
+    offered_rent_amount = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'), required=False, allow_null=True)
 
     class Meta:
         model = Application
         fields = ('property', 'message', 'offered_rent_amount')
 
     def validate_property(self, value):
-        if not value.is_available:
+        if not value.is_available or value.verification_status != 'verified':
             raise serializers.ValidationError('This property is not available.')
         return value
 

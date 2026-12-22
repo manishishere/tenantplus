@@ -1,28 +1,18 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
-import { 
-  MessageSquare, 
-  Send, 
-  Search, 
-  User, 
-  Building2, 
-  FileText, 
-  Wrench, 
-  Paperclip, 
-  CheckCheck, 
-  Clock,
-  Sparkles,
-  ShieldCheck,
-  Lock
-} from 'lucide-react';
+import { listAll } from '../../services/list';
+import { MessageSquare, Send, Search, Building2, FileText, Wrench, CheckCheck, Lock } from 'lucide-react';
 
 export default function ChatHub() {
-  const { user, role } = useAuth();
+  const { user } = useAuth();
   const location = useLocation();
   const [conversations, setConversations] = useState([]);
-  const [activeConversation, setActiveConversation] = useState(null);
+  const [selectedId, setSelectedId] = useState(location.state?.conversationId);
+  const [error, setError] = useState('');
+  const activeConversation = conversations.find(c => c.id === selectedId) || conversations[0];
+  const conversationId = activeConversation?.id;
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -30,82 +20,66 @@ export default function ChatHub() {
   const [sending, setSending] = useState(false);
   const messagesEndRef = useRef(null);
 
-  useEffect(() => {
-    fetchConversations();
-  }, []);
-
-  useEffect(() => {
-    if (location.state?.conversationId && conversations.length > 0) {
-      const target = conversations.find(c => c.id === location.state.conversationId);
-      if (target) setActiveConversation(target);
-    }
-  }, [location.state, conversations]);
-
-  useEffect(() => {
-    if (activeConversation) {
-      fetchMessages(activeConversation.id);
-      // Setup 4-second polling for live incoming chat messages
-      const interval = setInterval(() => {
-        fetchMessages(activeConversation.id, true);
-      }, 4000);
-      return () => clearInterval(interval);
-    }
-  }, [activeConversation]);
-
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const fetchConversations = async () => {
+  const fetchConversations = useCallback(async () => {
     try {
-      setLoading(true);
-      const res = await api.get('/chat/conversations/');
-      const data = res.data.results || res.data || [];
-      setConversations(data);
-      if (data.length > 0 && !activeConversation) {
-        setActiveConversation(data[0]);
-      }
-    } catch (err) {
-      console.error('Failed to load chat conversations:', err);
+      const rows = await listAll('/chat/conversations/');
+      setConversations(rows);
+      setSelectedId(current => rows.some(c => c.id === current) ? current : rows[0]?.id);
+    } catch {
+      setError('Could not load your conversations. Please reload to try again.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const fetchMessages = async (conversationId, isPolling = false) => {
-    try {
-      const res = await api.get(`/chat/conversations/${conversationId}/messages/`);
-      const data = res.data.results || res.data || [];
-      setMessages(data);
-      if (!isPolling) {
-        fetchConversations();
+  useEffect(() => {
+    fetchConversations();
+  }, [fetchConversations]);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    const controller = new AbortController();
+    let timer;
+    const readMessages = async () => {
+      try {
+        const { data } = await api.get('/chat/conversations/' + conversationId + '/messages/', {
+          signal: controller.signal
+        });
+        if (controller.signal.aborted) return;
+        setMessages(data.results || data);
+        setError('');
+        await fetchConversations();
+      } catch {
+        if (!controller.signal.aborted) setError('Unable to refresh messages. Retrying…');
       }
-    } catch (err) {
-      if (!isPolling) console.error('Failed to load chat messages:', err);
-    }
-  };
+      if (!controller.signal.aborted) timer = setTimeout(readMessages, 4000);
+    };
+    readMessages();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [conversationId, fetchConversations]);
 
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
-    if (!newMessage.trim() || !activeConversation || sending) return;
+  const lastMessageId = messages.at(-1)?.id;
+  useEffect(() => {
+    if (lastMessageId) messagesEndRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [lastMessageId]);
 
-    const contentToSend = newMessage.trim();
-    setNewMessage('');
+  const handleSendMessage = async (event) => {
+    event.preventDefault();
+    if (!newMessage.trim() || !conversationId || sending) return;
     setSending(true);
-
     try {
-      const res = await api.post(`/chat/conversations/${activeConversation.id}/messages/`, {
-        content: contentToSend
+      const { data } = await api.post('/chat/conversations/' + conversationId + '/messages/', {
+        content: newMessage.trim()
       });
-      setMessages((prev) => [...prev, res.data]);
+      setMessages(prev => prev.some(msg => msg.id === data.id) ? prev : [...prev, data]);
+      setNewMessage('');
+      setError('');
       fetchConversations();
-    } catch (err) {
-      console.error('Failed to send chat message:', err);
-      alert('Failed to send message.');
+    } catch {
+      setError('Your message could not be sent. Try again.');
     } finally {
       setSending(false);
     }
@@ -124,22 +98,22 @@ export default function ChatHub() {
   });
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: 'calc(100vh - 140px)' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: 'calc(100dvh - 128px)', minHeight: '550px' }}>
       
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '1.75rem', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            <MessageSquare color="var(--primary-indigo)" size={28} /> Direct Landlord-Tenant Chat
+            <MessageSquare color="var(--primary-indigo)" size={28} /> Messages
           </h1>
           <p style={{ color: 'var(--text-muted)', margin: '0.2rem 0 0 0', fontSize: '0.875rem' }}>
-            Timestamped & encrypted legal communication hub for tenancies under Nepal Rent Act 2075.
+            Conversations about your applications and leases.
           </p>
         </div>
       </div>
 
-      {/* Main Dual Panel Container */}
-      <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: '1.25rem', flex: 1, minHeight: 0 }}>
+      {error && <div role="alert">{error}</div>}
+      <div className="chat-layout">
         
         {/* Left Sidebar - Conversations List */}
         <div className="glass-panel" style={{ display: 'flex', flexDirection: 'column', padding: '1rem', gap: '1rem', overflow: 'hidden' }}>
@@ -150,7 +124,7 @@ export default function ChatHub() {
             <input
               type="text"
               className="form-input"
-              placeholder="Search tenant or property..."
+              placeholder="Search conversations" aria-label="Search conversations"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               style={{ paddingLeft: '2.25rem', fontSize: '0.85rem', height: '38px' }}
@@ -166,18 +140,26 @@ export default function ChatHub() {
             ) : filteredConversations.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '2rem 1rem', color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.5, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
                 <MessageSquare size={24} style={{ opacity: 0.4 }} />
-                <span>No active chat threads. Start a conversation from the Applications, Agreements, or Properties tab!</span>
+                <span>Start a conversation from an accepted application or an active agreement.</span>
               </div>
             ) : (
               filteredConversations.map((conv) => {
                 const other = getOtherUser(conv);
                 const isActive = activeConversation?.id === conv.id;
                 return (
-                  <div
+                  <button
                     key={conv.id}
-                    onClick={() => setActiveConversation(conv)}
+                    type="button"
+                    disabled={sending}
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      if (isActive) return;
+                      setMessages([]);
+                      setNewMessage('');
+                      setSelectedId(conv.id);
+                    }}
                     style={{
-                      padding: '0.85rem',
+                      padding: '0.85rem', textAlign: 'left',
                       borderRadius: '0.75rem',
                       cursor: 'pointer',
                       background: isActive ? 'var(--pill-bg)' : 'var(--bg-input)',
@@ -240,7 +222,7 @@ export default function ChatHub() {
                         {conv.unread_count}
                       </span>
                     )}
-                  </div>
+                  </button>
                 );
               })
             )}
@@ -256,7 +238,7 @@ export default function ChatHub() {
               padding: '1rem 1.25rem',
               borderBottom: '1px solid var(--border-color)',
               display: 'flex',
-              justify: 'space-between',
+              justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem',
               alignItems: 'center',
               background: 'rgba(255, 255, 255, 0.02)'
             }}>
@@ -288,8 +270,7 @@ export default function ChatHub() {
                 </div>
               </div>
 
-              {/* Quick Action Shortcuts */}
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <div className="chat-actions">
                 <a
                   href="/dashboard/agreements"
                   style={{
@@ -334,7 +315,7 @@ export default function ChatHub() {
               
               <div style={{ textAlign: 'center', margin: '0.5rem 0 1rem 0' }}>
                 <span style={{ fontSize: '0.725rem', color: 'var(--text-muted)', background: 'var(--bg-input)', padding: '0.3rem 0.75rem', borderRadius: '1rem', border: '1px solid var(--border-color)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                  <Lock size={12} /> Official Tenancy Chat Thread &bull; Encrypted Audit History
+                  <Lock size={12} /> Only you and this contact can access this thread.
                 </span>
               </div>
 
@@ -350,7 +331,7 @@ export default function ChatHub() {
                     }}
                   >
                     <div style={{
-                      maxWidth: '65%',
+                      maxWidth: '80%', overflowWrap: 'anywhere',
                       padding: '0.75rem 1rem',
                       borderRadius: isMe ? '1rem 1rem 0.15rem 1rem' : '1rem 1rem 1rem 0.15rem',
                       background: isMe ? 'var(--primary-indigo)' : 'var(--bg-input)',
@@ -385,9 +366,11 @@ export default function ChatHub() {
                 type="text"
                 className="form-input"
                 placeholder={`Message ${getOtherUser(activeConversation)?.full_name}...`}
+                aria-label="New message"
+                disabled={sending}
                 value={newMessage}
                 onChange={(e) => setNewMessage(e.target.value)}
-                style={{ flex: 1, padding: '0.75rem 1rem', fontSize: '0.9rem' }}
+                style={{ flex: 1, minWidth: 0, padding: '0.75rem 1rem', fontSize: '0.9rem' }}
               />
               <button
                 type="submit"
@@ -405,7 +388,7 @@ export default function ChatHub() {
             <MessageSquare size={48} color="var(--primary-indigo)" style={{ marginBottom: '1rem', opacity: 0.5 }} />
             <h3 style={{ color: 'var(--text-main)', margin: '0 0 0.5rem 0' }}>Select a conversation</h3>
             <p style={{ maxWidth: '360px', margin: 0, fontSize: '0.875rem' }}>
-              Choose a tenant or landlord thread on the left to start real-time messaging.
+              Choose a conversation to read and send messages.
             </p>
           </div>
         )}

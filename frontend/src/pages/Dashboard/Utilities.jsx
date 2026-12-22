@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
 import { 
   DollarSign, 
@@ -70,7 +70,6 @@ export default function Utilities() {
 
   // Meter Photo Proof State (Multiple Photos Array)
   const [meterPhotos, setMeterPhotos] = useState([]);
-  const [previewPhotoModal, setPreviewPhotoModal] = useState(null);
 
   const handlePhotoSelect = (e) => {
     const files = Array.from(e.target.files);

@@ -7,13 +7,15 @@ from .models import PasswordResetToken, User, UserDocument
 @admin.action(description='Mark selected documents as verified')
 def mark_as_verified(modeladmin, request, queryset):
     """Mark selected documents as verified and stamp them with the current time."""
-    queryset.update(status='verified', verified_at=timezone.now())
+    User.objects.filter(documents__in=queryset).update(is_verified=True)
+    queryset.update(status='approved', verified_at=timezone.now(), rejection_reason=None)
 
 
 @admin.action(description='Mark selected documents as rejected')
 def mark_as_rejected(modeladmin, request, queryset):
     """Mark selected documents as rejected."""
-    queryset.update(status='rejected')
+    User.objects.filter(documents__in=queryset).update(is_verified=False)
+    queryset.update(status='rejected', verified_at=None)
 
 
 @admin.register(User)
@@ -27,7 +29,7 @@ class UserAdmin(admin.ModelAdmin):
     readonly_fields = ('created_at', 'updated_at')
     fieldsets = (
         ('Personal', {'fields': ('full_name', 'email', 'phone')}),
-        ('Role & Status', {'fields': ('role', 'is_verified', 'is_active', 'is_staff')}),
+        ('Role & Status', {'fields': ('role', 'is_email_verified', 'is_verified', 'is_active', 'is_staff')}),
         ('Permissions', {'fields': ('groups', 'user_permissions')}),
         ('Timestamps', {'fields': ('created_at', 'updated_at')}),
     )
@@ -48,7 +50,7 @@ class UserDocumentAdmin(admin.ModelAdmin):
 class PasswordResetTokenAdmin(admin.ModelAdmin):
     """Inspect and manage password reset tokens."""
 
-    list_display = ('user', 'token', 'created_at', 'is_used', 'is_expired')
+    list_display = ('user', 'created_at', 'is_used', 'is_expired')
     list_filter = ('is_used',)
     readonly_fields = ('token', 'created_at')
     ordering = ('-created_at',)

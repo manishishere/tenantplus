@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
-
 /* ==========================================
    TENANTPLUS APPLE-STYLE ULTRA-MINIMALISM
    ========================================== */
@@ -18,7 +16,7 @@
   --text-main: #1d1d1f;
   --text-dark: #000000;
   --text-light: #1d1d1f;
-  --text-muted: #86868b;
+  --text-muted: #626774;
 
   --border-color: #d2d2d7;
   --border-glass: #e5e5e7;
@@ -55,7 +53,7 @@ html[data-theme="dark"], body[data-theme="dark"] {
   --text-main: #f5f5f7;
   --text-dark: #ffffff;
   --text-light: #f5f5f7;
-  --text-muted: #86868b;
+  --text-muted: #a4a8b4;
 
   --border-color: #38383a;
   --border-glass: #2c2c2e;
@@ -255,6 +253,7 @@ select.form-input option {
 .dashboard-root {
   display: flex;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background-color: var(--bg-main);
   color: var(--text-main);
@@ -262,7 +261,8 @@ select.form-input option {
 }
 
 .sidebar {
-  width: 260px;
+  flex-shrink: 0;
+  width: min(260px, 90vw);
   background-color: var(--bg-surface);
   border-right: 1px solid var(--border-color);
   display: flex;
@@ -273,6 +273,8 @@ select.form-input option {
 
 .sidebar-nav {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 1.25rem 0.85rem;
   display: flex;
   flex-direction: column;
@@ -412,4 +414,64 @@ select.form-input option {
   height: 8px;
   border-radius: 50%;
   background-color: #16a34a;
+}
+
+button, input, textarea, select { font-family: inherit; }
+:focus-visible { outline: 3px solid #5388ef !important; outline-offset: 3px; }
+.page-loading { padding: 4rem; text-align: center; color: var(--text-muted); }
+.demo-logins { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin: 0 0 1rem; font-size: .82rem; font-weight: 600; }
+.demo-logins button { color: var(--accent-amber); background: var(--bg-input); border: 1px solid var(--border-glass); border-radius: .55rem; padding: .5rem .8rem; font-weight: 600; cursor: pointer; }
+@media (max-width: 860px) {
+  .auth-intro { display: none !important; }
+  .auth-shell { display: block !important; }
+  .auth-shell > div { margin-inline: auto !important; }
+}
+@media (max-width: 700px) {
+  .listing-detail-grid { grid-template-columns: minmax(0, 1fr) !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}
+
+.inspection-page { max-width: 960px; margin: auto; }
+.inspection-page h1, .inspection-page h2 { margin: 0; }
+.inspection-page p, .inspection-page span { color: var(--text-muted); font-size: .92rem; line-height: 1.5; }
+.inspection-page p[role=alert] { color: var(--accent-rose); }
+.inspection-line { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
+.inspection-line :is(h2,strong) { flex: 1 1 180px; }
+.inspection-line > .form-input { flex: 1 1 210px; min-width: 0; }
+.inspection-form { margin-top: 1.2rem; }
+.inspection-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.inspection-item { border-top: 1px solid var(--border-glass); padding: 1.25rem 0; }
+.inspection-item select.form-input { flex: 0 1 180px; }
+.inspection-item .inspection-line + .inspection-line { margin-top: .7rem; }
+.inspection-item [aria-pressed=true] { background: #fef3c7; color: #92400e; }
+.inspection-page .btn-secondary, .inspection-page .btn-primary { gap: .45rem; }
+.inspection-page label { position: relative; overflow: hidden; }
+.inspection-page label:focus-within { outline: 2px solid #2563eb; }
+.inspection-page label input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.inspection-form > span { margin: .7rem; display: inline-block; }
+.inspection-preview { position: fixed; z-index: 150; inset: 0; background: #000b; color: white; }
+.inspection-preview img { max-height: 80vh; max-width: 86%; display: block; margin: 0 auto 12px; }
+
+.chat-layout {
+  display: grid;
+  grid-template-columns: minmax(230px, 30%) minmax(0, 1fr);
+  gap: 1.25rem;
+  flex: 1;
+  min-height: 0;
+}
+
+.chat-actions { display: flex; gap: 0.5rem; }
+
+@media (max-width: 1050px) {
+  .chat-actions { display: none; }
+}
+
+@media (max-width: 900px) {
+  .chat-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 166px minmax(320px, 1fr);
+    gap: 0.75rem;
+  }
 }

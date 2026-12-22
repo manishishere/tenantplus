@@ -1,34 +1,27 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
+import PropertyMedia from '../../components/Properties/PropertyMedia';
+import useSavedProperties from '../../components/Properties/useSavedProperties';
+import { listAll } from '../../services/list';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
 import PropertyCard from '../../components/Properties/PropertyCard';
-import { 
-  Building2, 
-  PlusCircle, 
-  Search, 
-  Filter, 
-  SlidersHorizontal,
+import {
+  Building2,
+  PlusCircle,
+  Search,
   MapPin,
-  CheckCircle2,
-  AlertCircle,
   X,
   Mail,
   Phone,
   ShieldCheck,
   Trash2,
-  Compass,
-  ArrowUpDown,
-  Maximize2,
   ShieldAlert,
   FileText,
   Lock,
-  Upload,
-  EyeOff,
   Eye,
   Zap,
   Clock,
-  XCircle,
   Camera,
   CheckCircle
 } from 'lucide-react';
@@ -89,7 +82,9 @@ export default function Properties() {
   const [roomTypeFilter, setRoomTypeFilter] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [sortBy, setSortBy] = useState('newest');
-  const [userCoords, setUserCoords] = useState(null);
+  const [params, setParams] = useSearchParams();
+  const [savedOnly, setSavedOnly] = useState(false);
+  const { savedIds, toggleSaved, saveError } = useSavedProperties();
 
   // Modal State
   const [showAddModal, setShowAddModal] = useState(false);
@@ -165,13 +160,7 @@ export default function Properties() {
     setShowAddModal(true);
   };
 
-  const fileInputRef = useRef(null);
-
-  useEffect(() => {
-    fetchProperties();
-  }, []);
-
-  const fetchProperties = async () => {
+  const fetchProperties = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
@@ -181,38 +170,27 @@ export default function Properties() {
       } else if (role === 'admin') {
         endpoint = '/properties/admin/all/';
       }
-      const response = await api.get(endpoint);
-      const dataList = response.data.results || response.data || [];
-      setProperties(Array.isArray(dataList) ? dataList : []);
+      setProperties(await listAll(endpoint));
     } catch (err) {
       console.error(err);
       setError('Failed to load property listings. Please try again.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [role]);
 
-
-  const handleSortChange = (e) => {
-    const val = e.target.value;
-    setSortBy(val);
-    if (val === 'nearest' && !userCoords) {
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => setUserCoords(pos.coords),
-          () => console.log('Location permission denied, using district fallback')
-        );
-      }
-    }
-  };
+  useEffect(() => {
+    fetchProperties();
+  }, [fetchProperties]);
 
   const filteredProperties = useMemo(() => {
     const list = Array.isArray(properties) ? properties : [];
     let result = list.filter((prop) => {
       if (!prop || typeof prop !== 'object') return false;
+      if (savedOnly && !savedIds.includes(prop.id)) return false;
       const matchSearch = (prop.title || '').toLowerCase().includes(searchQuery.toLowerCase()) || 
                           (prop.district || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          (prop.address || '').toLowerCase().includes(searchQuery.toLowerCase());
+                          (prop.fuzzy_address || '').toLowerCase().includes(searchQuery.toLowerCase());
       const matchRoomType = roomTypeFilter ? prop.room_type === roomTypeFilter : true;
       const matchPrice = maxPrice ? (parseFloat(prop.rent_amount) || 0) <= parseFloat(maxPrice) : true;
       
@@ -223,14 +201,15 @@ export default function Properties() {
       if (!a || !b) return 0;
       if (sortBy === 'price_low') return (parseFloat(a.rent_amount) || 0) - (parseFloat(b.rent_amount) || 0);
       if (sortBy === 'price_high') return (parseFloat(b.rent_amount) || 0) - (parseFloat(a.rent_amount) || 0);
-      if (sortBy === 'nearest') return (a.district || '').localeCompare(b.district || '');
+      if (sortBy === 'district') return (a.district || '').localeCompare(b.district || '');
       return new Date(b.created_at || 0) - new Date(a.created_at || 0);
     });
-  }, [properties, searchQuery, roomTypeFilter, maxPrice, sortBy]);
+  }, [properties, searchQuery, roomTypeFilter, maxPrice, sortBy, savedOnly, savedIds]);
 
   const clearFilters = () => {
     setSearchQuery('');
     setSortBy('newest');
+    setSavedOnly(false);
     setRoomTypeFilter('');
     setMaxPrice('');
   };
@@ -306,10 +285,11 @@ export default function Properties() {
       if (addForm.mediaFiles && addForm.mediaFiles.length > 0) {
         for (let i = 0; i < addForm.mediaFiles.length; i++) {
           const file = addForm.mediaFiles[i];
-          const mockKey = (await fileToDataUrl(file)) || `/media/properties/photo-${Date.now()}.jpg`;
+          const photo = await fileToDataUrl(file);
+          if (!photo) throw new Error('Could not read the selected photo.');
 
           await api.post(`/properties/${savedProperty.id}/photos/`, {
-            photo_url: mockKey,
+            photo_url: photo,
             sort_order: i
           });
         }
@@ -433,6 +413,8 @@ export default function Properties() {
         offered_rent_amount: offeredRent ? parseFloat(offeredRent) : null
       });
       setApplicationSuccess(true);
+      const { data } = await api.get('/properties/' + selectedProperty.id + '/');
+      setSelectedProperty(data);
       setApplicationMessage('');
     } catch (err) {
       console.error(err);
@@ -442,7 +424,8 @@ export default function Properties() {
     }
   };
 
-  const handleOpenDetails = async (property) => {
+  const handleOpenDetails = useCallback(async (property) => {
+    setApplicationMessage('');
     setSelectedProperty(property);
     setShowDetailsModal(true);
     setApplicationSuccess(false);
@@ -455,10 +438,20 @@ export default function Properties() {
       if (response.data?.rent_amount) {
         setOfferedRent(String(response.data.rent_amount));
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
+      setShowDetailsModal(false);
+      setError('Could not load this listing. Please try again.');
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    const id = params.get('property');
+    if (!id || loading) return;
+    const target = properties.find(item => item.id === id);
+    if (target) handleOpenDetails(target);
+    else setError('That listing is no longer available.');
+    setParams({}, { replace: true });
+  }, [params, setParams, properties, loading, handleOpenDetails]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%', maxWidth: '1280px', margin: '0 auto' }}>
@@ -472,7 +465,7 @@ export default function Properties() {
           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', margin: '0.25rem 0 0 0' }}>
             {role === 'landlord' 
               ? 'Manage your rental properties, upload Lalpurja deeds, and handle tenant applications.' 
-              : 'Browse verified, fraud-free rental flats & rooms across Kathmandu, Lalitpur, Bhaktapur & Nepal.'}
+              : 'Browse rentals across Nepal. Save homes and send offers directly to landlords.'}
           </p>
         </div>
 
@@ -590,16 +583,22 @@ export default function Properties() {
           <select 
             className="form-input" 
             value={sortBy} 
-            onChange={handleSortChange}
+            onChange={event => setSortBy(event.target.value)}
           >
             <option value="newest">Newest First</option>
             <option value="price_low">Price: Low to High</option>
             <option value="price_high">Price: High to Low</option>
-            <option value="nearest">Nearest Location</option>
+            <option value="district">District A–Z</option>
           </select>
         </div>
 
-        {(searchQuery || roomTypeFilter || maxPrice || sortBy !== 'newest') && (
+        {toggleSaved && (
+          <button type="button" className={savedOnly ? 'btn-primary btn-blue' : 'btn-secondary'}
+            aria-pressed={savedOnly} onClick={() => setSavedOnly(value => !value)}>
+            Saved ({savedIds.length})
+          </button>
+        )}
+        {(searchQuery || roomTypeFilter || maxPrice || savedOnly || sortBy !== 'newest') && (
           <button 
             onClick={clearFilters}
             style={{ background: 'none', border: 'none', color: 'var(--primary-indigo)', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', paddingBottom: '0.5rem' }}
@@ -609,18 +608,20 @@ export default function Properties() {
         )}
       </div>
 
-      {/* Main Grid Listing */}
+      {(error || saveError) && <div role="alert">{error || saveError} <button className="btn-secondary" onClick={fetchProperties}>Retry</button></div>}
       {loading ? (
         <div style={{ textAlign: 'center', padding: '4rem' }}>
           <Building2 size={40} className="animate-spin" color="var(--primary-indigo)" style={{ margin: '0 auto 1rem auto' }} />
           <p style={{ color: 'var(--text-muted)' }}>Loading verified property listings...</p>
         </div>
       ) : filteredProperties.length > 0 ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.5rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 290px), 1fr))', gap: '1.5rem' }}>
           {filteredProperties.map((prop) => (
             <PropertyCard 
               key={prop.id} 
-              property={prop} 
+              property={prop}
+              saved={savedIds.includes(prop.id)}
+              onSave={toggleSaved && (() => toggleSaved(prop.id))}
               onClick={() => handleOpenDetails(prop)} 
             />
           ))}
@@ -999,16 +1000,12 @@ export default function Properties() {
             </div>
 
             {/* Modal Body */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1fr', gap: '1.75rem', alignItems: 'start' }}>
+            <div className="listing-detail-grid" style={{ display: 'grid', gridTemplateColumns: '1.1fr 1fr', gap: '1.75rem', alignItems: 'start' }}>
               
               {/* Left Column: Property Media, Rent & Privacy Location */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                <div style={{ height: '230px', borderRadius: '0.85rem', overflow: 'hidden', border: '1px solid var(--border-color)', position: 'relative' }}>
-                  <img 
-                    src={selectedProperty.photos && selectedProperty.photos.length > 0 ? selectedProperty.photos[0].photo_url : 'https://images.unsplash.com/photo-1502672260266-1c1ef2d93688?w=800&auto=format&fit=crop&q=80'} 
-                    alt={selectedProperty.title} 
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                  />
+                <div className="rental-gallery" style={{ height: '230px', borderRadius: '0.85rem', overflow: 'hidden' }}>
+                  <PropertyMedia property={selectedProperty} />
                   {selectedProperty.photos && selectedProperty.photos.length > 0 && (
                     <div style={{ position: 'absolute', bottom: '0.75rem', left: '0.75rem', background: 'rgba(0,0,0,0.75)', color: '#ffffff', padding: '0.25rem 0.65rem', borderRadius: '1rem', fontSize: '0.75rem', fontWeight: 700, backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                       <Camera size={13} /> {selectedProperty.photos.length} Photo{selectedProperty.photos.length > 1 ? 's' : ''}
@@ -1102,7 +1099,7 @@ export default function Properties() {
                         )}
                       </div>
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.2rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                        <Mail size={13} /> {selectedProperty.landlord_email}
+                        <Mail size={13} /> {selectedProperty.landlord_email || 'Apply to view contact details'}
                       </div>
                     </div>
                     <div style={{
@@ -1117,7 +1114,7 @@ export default function Properties() {
                       alignItems: 'center',
                       gap: '0.35rem'
                     }}>
-                      <Phone size={14} color="var(--primary-indigo)" /> {selectedProperty.landlord_phone || '+977 9801234567'}
+                      <Phone size={14} color="var(--primary-indigo)" /> {selectedProperty.landlord_phone || (selectedProperty.landlord_email ? 'No phone listed' : 'Private')}
                     </div>
                   </div>
                 </div>
@@ -1145,7 +1142,7 @@ export default function Properties() {
                             type="number"
                             className="form-input"
                             placeholder={`Listed Rent: Rs. ${selectedProperty.rent_amount}`}
-                            value={offeredRent}
+                            min="0.01" step="0.01" value={offeredRent}
                             onChange={(e) => setOfferedRent(e.target.value)}
                             style={{ fontSize: '0.85rem', padding: '0.55rem' }}
                           />

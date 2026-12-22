@@ -1,4 +1,9 @@
 .env
+.env.*
+!.env.example
+backend/staticfiles/
+backend/media/
+.local-secret
 __pycache__/
 *.pyc
 frontend/node_modules/

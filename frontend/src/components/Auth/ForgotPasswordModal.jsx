@@ -1,6 +1,7 @@
+import { parseApiError } from '../../utils/errorUtils';
 import { useState } from 'react';
 import api from '../../services/api';
-import { KeyRound, Mail, CheckCircle2, AlertCircle, X, ArrowRight, ShieldCheck } from 'lucide-react';
+import { KeyRound, CheckCircle2, AlertCircle, X } from 'lucide-react';
 
 export default function ForgotPasswordModal({ onClose }) {
   const [step, setStep] = useState(1); // 1: Email, 2: Token/OTP & New Password, 3: Success
@@ -24,10 +25,10 @@ export default function ForgotPasswordModal({ onClose }) {
     setError(null);
     try {
       const res = await api.post('/accounts/password-reset/request/', { email });
-      setMessage(res.data.detail || 'Password reset link / OTP sent to your email.');
+      setMessage(res.data.detail || 'Password reset token sent to your email.');
       setStep(2);
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to request password reset.');
+      setError(parseApiError(err, 'Failed to request password reset.'));
     } finally {
       setLoading(false);
     }
@@ -53,13 +54,14 @@ export default function ForgotPasswordModal({ onClose }) {
     setError(null);
     try {
       const res = await api.post('/accounts/password-reset/confirm/', {
-        token: resetToken,
-        new_password: newPassword
+        token: resetToken.trim(),
+        new_password: newPassword,
+        new_password2: confirmPassword
       });
       setMessage(res.data.detail || 'Password reset successfully!');
       setStep(3);
     } catch (err) {
-      setError(err.response?.data?.detail || 'Invalid or expired token.');
+      setError(parseApiError(err, 'Invalid or expired token.'));
     } finally {
       setLoading(false);
     }
@@ -157,7 +159,7 @@ export default function ForgotPasswordModal({ onClose }) {
               />
             </div>
             <button type="submit" className="btn-primary" disabled={loading} style={{ width: '100%', padding: '0.75rem' }}>
-              {loading ? 'Sending Request...' : 'Send Reset Link / Token'}
+              {loading ? 'Sending Request...' : 'Send Reset Token'}
             </button>
           </form>
         )}
@@ -172,11 +174,11 @@ export default function ForgotPasswordModal({ onClose }) {
             )}
 
             <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label">Reset Token / Code</label>
+              <label className="form-label">Reset Token</label>
               <input
                 type="text"
                 className="form-input"
-                placeholder="Paste token or OTP code"
+                placeholder="Paste your reset token"
                 value={resetToken}
                 onChange={(e) => setResetToken(e.target.value)}
                 required

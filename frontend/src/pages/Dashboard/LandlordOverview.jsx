@@ -1,20 +1,19 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
-import { 
-  Building2, 
-  FileText, 
-  Clock, 
-  AlertCircle, 
-  Check, 
-  X, 
-  ChevronRight, 
+import {
+  Building2,
+  FileText,
+  Clock,
+  AlertCircle,
+  Check,
+  X,
+  ChevronRight,
   Users,
   AlertTriangle,
   ShieldCheck,
   CreditCard,
   Mail,
-  Award,
   CheckCircle2,
   PlusCircle,
   DollarSign

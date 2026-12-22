@@ -1,7 +1,9 @@
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from django.db.models import Q
-from .models import Conversation, ChatMessage
+from django.shortcuts import get_object_or_404
+from rest_framework.serializers import UUIDField
+from .models import Conversation
 from .serializers import ConversationSerializer, ChatMessageSerializer
 from accounts.models import User
 from properties.models import Property
@@ -24,10 +26,10 @@ class ConversationListCreateView(generics.ListCreateAPIView):
         if not other_user_id:
             return Response({'detail': 'other_user_id is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            other_user = User.objects.get(id=other_user_id)
-        except User.DoesNotExist:
-            return Response({'detail': 'Target user not found'}, status=status.HTTP_404_NOT_FOUND)
+        other_user = get_object_or_404(User, pk=UUIDField().run_validation(other_user_id), is_active=True)
+        prop_obj = None
+        if property_id:
+            prop_obj = get_object_or_404(Property, pk=UUIDField().run_validation(property_id))
 
         if request.user == other_user:
             return Response({'detail': 'Cannot chat with yourself'}, status=status.HTTP_400_BAD_REQUEST)
@@ -47,12 +49,15 @@ class ConversationListCreateView(generics.ListCreateAPIView):
         if request.user.role != 'admin' and other_user.role != 'admin':
             from applications.models import Application
             from agreements.models import Agreement
+            property_filter = {'property': prop_obj} if prop_obj else {}
             has_accepted_app = Application.objects.filter(
+                **property_filter,
                 tenant=tenant,
                 property__landlord=landlord,
                 status=Application.STATUS_ACCEPTED
             ).exists()
             has_active_agreement = Agreement.objects.filter(
+                **property_filter,
                 tenant=tenant,
                 landlord=landlord,
                 status=Agreement.STATUS_ACTIVE
@@ -63,30 +68,9 @@ class ConversationListCreateView(generics.ListCreateAPIView):
                     status=status.HTTP_403_FORBIDDEN
                 )
 
-        prop_obj = None
-        if property_id:
-            try:
-                prop_obj = Property.objects.get(id=property_id)
-            except Property.DoesNotExist:
-                pass
-
-        conversation = Conversation.objects.filter(
-            landlord=landlord,
-            tenant=tenant
-        ).first()
-
-        created = False
-        if not conversation:
-            conversation = Conversation.objects.create(
-                landlord=landlord,
-                tenant=tenant,
-                property=prop_obj
-            )
-            created = True
-        elif prop_obj and not conversation.property:
-            conversation.property = prop_obj
-            conversation.save()
-
+        conversation, created = Conversation.objects.get_or_create(
+            landlord=landlord, tenant=tenant, property=prop_obj,
+        )
         serializer = self.get_serializer(conversation, context={'request': request})
         return Response(serializer.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
@@ -95,53 +79,23 @@ class ChatMessageListCreateView(generics.ListCreateAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = ChatMessageSerializer
 
-    def get_queryset(self):
-        conversation_id = self.kwargs.get('conversation_id')
-        return ChatMessage.objects.filter(
-            conversation_id=conversation_id
-        ).select_related('sender', 'recipient')
-
-    def list(self, request, *args, **kwargs):
-        conversation_id = self.kwargs.get('conversation_id')
-        # Mark incoming unread messages as read
-        ChatMessage.objects.filter(
-            conversation_id=conversation_id,
-            recipient=request.user,
-            is_read=False
-        ).update(is_read=True)
-        return super().list(request, *args, **kwargs)
-
-    def create(self, request, *args, **kwargs):
-        conversation_id = self.kwargs.get('conversation_id')
-        content = request.data.get('content', '').strip()
-        attachment_url = request.data.get('attachment_url', '').strip()
-
-        if not content and not attachment_url:
-            return Response({'detail': 'Message content or attachment is required'}, status=status.HTTP_400_BAD_REQUEST)
-
-        try:
-            conversation = Conversation.objects.get(id=conversation_id)
-        except Conversation.DoesNotExist:
-            return Response({'detail': 'Conversation not found'}, status=status.HTTP_404_NOT_FOUND)
-
-        if request.user not in [conversation.landlord, conversation.tenant]:
-            return Response({'detail': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
-
-        recipient = conversation.tenant if request.user == conversation.landlord else conversation.landlord
-
-        message = ChatMessage.objects.create(
-            conversation=conversation,
-            sender=request.user,
-            recipient=recipient,
-            content=content,
-            attachment_url=attachment_url
+    def get_conversation(self):
+        user = self.request.user
+        return get_object_or_404(
+            Conversation.objects.filter(Q(landlord=user) | Q(tenant=user)),
+            pk=self.kwargs['conversation_id'],
         )
 
-        # Update conversation timestamp
-        conversation.save()
+    def get_queryset(self):
+        return self.get_conversation().messages.select_related('sender', 'recipient')
 
-        serializer = self.get_serializer(message)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+    def list(self, request, *args, **kwargs):
+        messages = self.get_queryset()
+        messages.filter(recipient=request.user, is_read=False).update(is_read=True)
+        return Response(self.get_serializer(messages, many=True).data)
 
-
-
+    def perform_create(self, serializer):
+        conversation = self.get_conversation()
+        recipient = conversation.tenant if self.request.user == conversation.landlord else conversation.landlord
+        serializer.save(conversation=conversation, sender=self.request.user, recipient=recipient)
+        conversation.save(update_fields=['updated_at'])

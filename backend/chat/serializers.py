@@ -1,7 +1,6 @@
 from rest_framework import serializers
 from .models import Conversation, ChatMessage
 from accounts.models import User
-from properties.models import Property
 
 
 class UserChatSerializer(serializers.ModelSerializer):
@@ -28,7 +27,7 @@ class ChatMessageSerializer(serializers.ModelSerializer):
             'is_read',
             'created_at'
         ]
-        read_only_fields = ['id', 'sender', 'recipient', 'is_read', 'created_at']
+        read_only_fields = ['id', 'conversation', 'sender', 'recipient', 'is_read', 'created_at']
 
 
 class ConversationSerializer(serializers.ModelSerializer):

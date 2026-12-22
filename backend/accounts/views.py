@@ -1,13 +1,16 @@
 import logging
-import random
-import smtplib
 import secrets
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
-from django_q.tasks import async_task
 from django.core.mail import send_mail
-from django.http import JsonResponse
+from django.db import transaction, models as db_models
+from django.utils import timezone
+from django.utils.crypto import salted_hmac
+from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.throttling import UserRateThrottle
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -33,60 +36,58 @@ User = get_user_model()
 logger = logging.getLogger(__name__)
 
 
-import os
-import threading
+class CodeThrottle(UserRateThrottle):
+    scope = 'email-code'
+    rate = '10/minute'
 
-def _send_verification_otp_email_sync(user, otp):
-    """Synchronous internal worker function to dispatch email verification OTP via SMTP."""
-    subject = 'Verify your TenantPlus account'
-    body = (
-        f"Hello {user.full_name},\n\n"
-        f"Your TenantPlus verification code is: {otp}\n\n"
-        "This code will expire in 10 minutes.\n\n"
-        "Thank you,\n"
-        "— The TenantPlus Team"
-    )
-    from_email = getattr(settings, 'EMAIL_HOST_USER', getattr(settings, 'DEFAULT_FROM_EMAIL', 'resouk81@gmail.com'))
 
-    # Instant Terminal Output for Instant Development Access
-    print(f"\n=======================================================")
-    print(f"🔑 VERIFICATION OTP FOR {user.email}: [{otp}]")
-    print(f"=======================================================\n")
-    logger.info(f"VERIFICATION OTP FOR {user.email}: [{otp}]")
+class EmailThrottle(UserRateThrottle):
+    scope = 'email-send'
+    rate = '5/minute'
 
-    # Dispatch email via Django SMTP configuration directly
+
+def _send_verification_otp_email(user, otp, new_email=None):
+    """Use the configured mail backend. Never return a code to the browser."""
+    subject = 'Confirm your new TenantPlus email' if new_email else 'Verify your TenantPlus account'
     try:
-        res = send_mail(
-            subject=subject,
-            message=body,
-            from_email=from_email,
-            recipient_list=[user.email],
-            fail_silently=False,
-        )
-        logger.info(f"Dispatched OTP email via SMTP to {user.email}: result={res}")
-        return True, None
-    except Exception as primary_err:
-        logger.error(f"Failed to dispatch OTP email to {user.email}: {primary_err}")
-        return False, str(primary_err)
+        return send_mail(
+            subject,
+            f"Hello {user.full_name},\n\nYour TenantPlus verification code is {otp}. "
+            "It expires in 10 minutes.\n\nThe TenantPlus team",
+            settings.DEFAULT_FROM_EMAIL,
+            [new_email or user.email],
+        ) == 1
+    except Exception:
+        logger.error('Verification email delivery failed.')
+        return False
 
 
-def _send_verification_otp_email(user, otp, sync=False):
-    """Dispatch email verification OTP asynchronously by default or synchronously if specified."""
-    if sync:
-        return _send_verification_otp_email_sync(user, otp)
-    
-    # Non-blocking background thread for instant response time during user registration
-    thread = threading.Thread(target=_send_verification_otp_email_sync, args=(user, otp), daemon=True)
-    thread.start()
-    return True, None
-
-
-
-def _create_email_verification_otp(user):
-    """Create and persist a new 6-digit email verification OTP for a user."""
-    otp = f"{random.randint(100000, 999999)}"
-    EmailVerificationOTP.objects.create(user=user, otp=otp)
+@transaction.atomic
+def _create_email_verification_otp(user, new_email=None):
+    User.objects.select_for_update().get(pk=user.pk)
+    EmailVerificationOTP.objects.filter(user=user, is_used=False).update(is_used=True)
+    otp = str(secrets.randbelow(900000) + 100000)
+    EmailVerificationOTP.objects.create(user=user, pending_email=new_email, otp=otp)
     return otp
+
+
+def _consume_otp(user, otp, pending_email=None):
+    record = EmailVerificationOTP.objects.select_for_update().filter(
+        user=user, pending_email=pending_email, is_used=False,
+    ).order_by('-created_at').first()
+    if not record or record.is_expired() or record.otp != otp:
+        return False
+    return EmailVerificationOTP.objects.filter(pk=record.pk, is_used=False).update(is_used=True) == 1
+
+
+def _set_refresh_cookie(response, refresh):
+    response.set_cookie(
+        'refresh_token', str(refresh), httponly=True,
+        samesite='None' if settings.COOKIE_SECURE else 'Lax',
+        secure=settings.COOKIE_SECURE,
+        max_age=int(settings.SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'].total_seconds()),
+    )
+    return response
 
 
 def _build_token_response(user, status_code=status.HTTP_200_OK):
@@ -101,49 +102,27 @@ def _build_token_response(user, status_code=status.HTTP_200_OK):
         },
         status=status_code,
     )
-    # Store the refresh token in an httpOnly cookie so the browser can reuse it without exposing it to JavaScript.
-    response.set_cookie(
-        'refresh_token',
-        str(refresh),
-        httponly=True,
-        samesite='None' if settings.COOKIE_SECURE else 'Lax',
-        secure=settings.COOKIE_SECURE,
-        max_age=7 * 24 * 60 * 60,
-    )
-    return response
+    return _set_refresh_cookie(response, refresh)
 
 
 class RegisterView(APIView):
-    """Allow any visitor to register a new tenant or landlord account."""
+    """Create a new account. Existing users resume verification by signing in."""
 
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [EmailThrottle]
 
     def post(self, request, *args, **kwargs):
-        """Create a new user or resume unverified user registration cleanly."""
-        email = request.data.get('email', '').strip().lower()
-        existing_user = User.objects.filter(email=email).first()
-
-        if existing_user:
-            if not existing_user.is_email_verified:
-                # Update details for unverified account from prior interrupted attempt
-                existing_user.full_name = request.data.get('full_name', existing_user.full_name)
-                existing_user.phone = request.data.get('phone', existing_user.phone)
-                existing_user.role = request.data.get('role', existing_user.role)
-                if request.data.get('password'):
-                    existing_user.set_password(request.data.get('password'))
-                existing_user.save()
-
-                otp = _create_email_verification_otp(existing_user)
-                _send_verification_otp_email(existing_user, otp)
-                return _build_token_response(existing_user, status_code=status.HTTP_200_OK)
-            else:
-                return Response({'detail': 'An account with this email address already exists. Please log in.'}, status=status.HTTP_400_BAD_REQUEST)
-
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = serializer.save()
-        otp = _create_email_verification_otp(user)
-        _send_verification_otp_email(user, otp)
+        with transaction.atomic():
+            user = serializer.save()
+            otp = _create_email_verification_otp(user)
+        if not _send_verification_otp_email(user, otp):
+            return Response(
+                {'detail': 'Account created, but email delivery failed. Sign in to resend the code.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return _build_token_response(user, status_code=status.HTTP_201_CREATED)
 
 
@@ -151,6 +130,7 @@ class LoginView(APIView):
     """Authenticate a user and issue JWT access and refresh tokens."""
 
     permission_classes = [AllowAny]
+    authentication_classes = []
 
     def post(self, request, *args, **kwargs):
         """Validate user credentials and return a token pair."""
@@ -158,7 +138,9 @@ class LoginView(APIView):
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data['email']
         password = serializer.validated_data['password']
-        user = authenticate(request, email=email, password=password)
+        # Existing accounts may predate lowercased registration addresses.
+        stored_email = User.objects.filter(email__iexact=email).values_list('email', flat=True).first()
+        user = authenticate(request, email=stored_email or email, password=password)
         if user is None:
             return Response({'detail': 'Invalid email or password.'}, status=status.HTTP_401_UNAUTHORIZED)
         if not user.is_active:
@@ -171,6 +153,7 @@ class TokenRefreshCookieView(APIView):
     """Issue a new access token from the refresh token stored in an httpOnly cookie."""
 
     permission_classes = [AllowAny]
+    authentication_classes = []
 
     def post(self, request, *args, **kwargs):
         refresh_token = request.COOKIES.get('refresh_token')
@@ -178,47 +161,31 @@ class TokenRefreshCookieView(APIView):
             return Response({'detail': 'Refresh token not found.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         try:
-            refresh = RefreshToken(refresh_token)
-            user = User.objects.get(id=refresh.payload['user_id'])
-        except (TokenError, KeyError, User.DoesNotExist):
+            with transaction.atomic():
+                refresh = RefreshToken(refresh_token)
+                user = JWTAuthentication().get_user(refresh)
+                refresh.blacklist()
+                rotated = RefreshToken.for_user(user)
+        except (TokenError, KeyError, AuthenticationFailed):
             return Response({'detail': 'Refresh token is invalid or expired.'}, status=status.HTTP_401_UNAUTHORIZED)
-
-        response = Response(
-            {
-                'access': str(refresh.access_token),
-            },
-            status=status.HTTP_200_OK,
-        )
-        # Replace the rotated refresh token in the cookie so the browser keeps a valid session token.
-        response.set_cookie(
-            'refresh_token',
-            str(refresh),
-            httponly=True,
-            samesite='None' if settings.COOKIE_SECURE else 'Lax',
-            secure=settings.COOKIE_SECURE,
-            max_age=7 * 24 * 60 * 60,
-        )
-        return response
+        return _set_refresh_cookie(Response({'access': str(rotated.access_token)}), rotated)
 
 
 class LogoutView(APIView):
-    """Allow a logged-in user to blacklist their refresh token and clear the cookie."""
+    """Clear the cookie even if the access or refresh token has already expired."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
+    authentication_classes = []
 
     def post(self, request, *args, **kwargs):
-        """Blacklist the refresh token from the cookie so the session cannot be reused."""
-        refresh_token = request.COOKIES.get('refresh_token')
-        if not refresh_token:
-            return Response({'detail': 'Refresh token not found.'}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            RefreshToken(refresh_token).blacklist()
-        except TokenError:
-            return Response({'detail': 'Token is invalid or already blacklisted.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        response = Response({'detail': 'Successfully logged out.'}, status=status.HTTP_205_RESET_CONTENT)
-        # Remove the refresh cookie from the browser once the server has invalidated it.
-        response.delete_cookie('refresh_token')
+        token = request.COOKIES.get('refresh_token')
+        if token:
+            try:
+                RefreshToken(token).blacklist()
+            except TokenError:
+                pass
+        response = Response(status=status.HTTP_204_NO_CONTENT)
+        response.delete_cookie('refresh_token', samesite='None' if settings.COOKIE_SECURE else 'Lax')
         return response
 
 
@@ -226,6 +193,7 @@ class ProfileView(APIView):
     """Allow an authenticated user to read and update their profile."""
 
     permission_classes = [IsAuthenticated]
+    authentication_classes = [JWTAuthentication]
 
     def get(self, request, *args, **kwargs):
         """Return the authenticated user's public profile data."""
@@ -253,76 +221,35 @@ class ProfileView(APIView):
 
 
 class RequestEmailChangeView(APIView):
-    """Request email address change with 6-digit OTP verification."""
-
     permission_classes = [IsAuthenticated]
+    throttle_classes = [EmailThrottle]
 
-    def post(self, request, *args, **kwargs):
-        new_email = request.data.get('new_email', '').strip().lower()
-        if not new_email:
-            return Response({'detail': 'Please provide a valid new email address.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        if new_email == request.user.email.lower():
-            return Response({'detail': 'This is already your current email address.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        if User.objects.filter(email=new_email).exclude(id=request.user.id).exists():
-            return Response({'detail': 'An account with this email address already exists.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        otp = f"{random.randint(100000, 999999)}"
-        EmailVerificationOTP.objects.create(
-            user=request.user,
-            pending_email=new_email,
-            otp=otp
-        )
-
-        async_task(
-            'django.core.mail.send_mail',
-            'Verify Your New Email Address — TenantPlus',
-            f'Hello {request.user.full_name},\n\nYour 6-digit verification code to update your TenantPlus email to {new_email} is: {otp}.\n\nThis code expires in 10 minutes.',
-            settings.DEFAULT_FROM_EMAIL,
-            [new_email],
-            fail_silently=False,
-        )
-
-        return Response({
-            'detail': f'Verification code sent to {new_email}. Enter the 6-digit code to complete email change.',
-            'pending_email': new_email
-        }, status=status.HTTP_200_OK)
+    def post(self, request):
+        new_email = serializers.EmailField(max_length=254).run_validation(request.data.get('new_email')).lower()
+        if User.objects.filter(email__iexact=new_email).exists():
+            return Response({'detail': 'This address is already in use.'}, status=status.HTTP_400_BAD_REQUEST)
+        otp = _create_email_verification_otp(request.user, new_email)
+        if not _send_verification_otp_email(request.user, otp, new_email):
+            return Response({'detail': 'Could not send the code. Please retry.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response({'detail': 'Check your new email address for a code.', 'pending_email': new_email})
 
 
 class ConfirmEmailChangeView(APIView):
-    """Confirm email address change using OTP."""
-
     permission_classes = [IsAuthenticated]
+    throttle_classes = [CodeThrottle]
 
-    def post(self, request, *args, **kwargs):
-        new_email = request.data.get('new_email', '').strip().lower()
-        otp = request.data.get('otp', '').strip()
-
-        if not new_email or not otp:
-            return Response({'detail': 'Both new email and OTP are required.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        verification_otp = EmailVerificationOTP.objects.filter(
-            user=request.user,
-            pending_email=new_email,
-            is_used=False
-        ).order_by('-created_at').first()
-
-        if verification_otp is None or verification_otp.is_expired() or str(verification_otp.otp) != str(otp):
+    @transaction.atomic
+    def post(self, request):
+        new_email = serializers.EmailField(max_length=254).run_validation(request.data.get('new_email')).lower()
+        otp = str(request.data.get('otp', '')).strip()
+        if User.objects.filter(email__iexact=new_email).exists():
+            return Response({'detail': 'This address is already in use.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not _consume_otp(request.user, otp, new_email):
             return Response({'detail': 'Invalid or expired verification code.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        verification_otp.is_used = True
-        verification_otp.save()
-
-        # Perform the official email update!
-        user = request.user
-        user.email = new_email
-        user.save()
-
-        return Response({
-            'detail': 'Email address updated successfully!',
-            'user': UserProfileSerializer(user).data
-        }, status=status.HTTP_200_OK)
+        request.user.email = new_email
+        request.user.save(update_fields=['email'])
+        PasswordResetToken.objects.filter(user=request.user, is_used=False).update(is_used=True)
+        return Response({'detail': 'Email address updated.', 'user': UserProfileSerializer(request.user).data})
 
 
 class ChangePasswordView(APIView):
@@ -337,7 +264,8 @@ class ChangePasswordView(APIView):
         if not request.user.check_password(serializer.validated_data['old_password']):
             return Response({'detail': 'Old password is incorrect.'}, status=status.HTTP_400_BAD_REQUEST)
         request.user.set_password(serializer.validated_data['new_password'])
-        request.user.save()
+        request.user.save(update_fields=['password'])
+        PasswordResetToken.objects.filter(user=request.user, is_used=False).update(is_used=True)
         return Response({'detail': 'Password updated successfully.'}, status=status.HTTP_200_OK)
 
 
@@ -345,48 +273,51 @@ class PasswordResetRequestView(APIView):
     """Send a password reset email to the supplied address without revealing account existence."""
 
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [EmailThrottle]
 
     def post(self, request, *args, **kwargs):
         """Create a one-time reset token and send an email when the account exists."""
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         email = serializer.validated_data['email']
-        user = User.objects.filter(email=email).first()
+        user = User.objects.filter(email__iexact=email, is_active=True).first()
         if user is not None:
             PasswordResetToken.objects.filter(user=user, is_used=False).update(is_used=True)
-            token = PasswordResetToken.objects.create(user=user, token=secrets.token_urlsafe(32))
-            reset_url = f"{settings.FRONTEND_URL}/reset-password?token={token.token}"
-            async_task(
-                'django.core.mail.send_mail',
-                'TenantPlus — Password Reset Request',
-                (
-                    f"Hello {user.full_name},\n\n"
-                    "You requested a password reset for your TenantPlus account.\n\n"
-                    "Click the link below to reset your password.\n"
-                    "This link expires in 30 minutes.\n\n"
-                    f"{reset_url}\n\n"
-                    "If you did not request this, please ignore this email.\n\n"
-                    "— The TenantPlus Team"
-                ),
-                settings.DEFAULT_FROM_EMAIL,
-                [user.email],
-                fail_silently=False,
-            )
-        return Response({'detail': 'If this email is registered, a reset link has been sent.'}, status=status.HTTP_200_OK)
+            token = secrets.token_urlsafe(32)
+            PasswordResetToken.objects.create(user=user, token=_reset_digest(token))
+            try:
+                send_mail(
+                    'Reset your TenantPlus password',
+                    f"Hello {user.full_name},\n\nPaste this token into the password reset form within "
+                    f"30 minutes.\n\n{token}\n\nIgnore this message if you did not request a reset.",
+                    settings.DEFAULT_FROM_EMAIL,
+                    [user.email],
+                )
+            except Exception:
+                logger.error('Password reset email delivery failed.')
+        return Response({'detail': 'If this email is registered, check your inbox for a reset token.'})
+
+
+def _reset_digest(token):
+    return salted_hmac('accounts.password-reset', token, algorithm='sha256').hexdigest()
 
 
 class PasswordResetConfirmView(APIView):
     """Allow a user to reset their password using a single-use token."""
 
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [CodeThrottle]
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         """Validate the reset token, change the password, and invalidate other tokens."""
         serializer = PasswordResetConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         token_str = serializer.validated_data['token']
         try:
-            reset_token = PasswordResetToken.objects.get(token=token_str)
+            reset_token = PasswordResetToken.objects.select_for_update().get(token=_reset_digest(token_str))
         except PasswordResetToken.DoesNotExist:
             return Response({'detail': 'Invalid or expired token.'}, status=status.HTTP_400_BAD_REQUEST)
         if reset_token.is_used:
@@ -404,98 +335,43 @@ class PasswordResetConfirmView(APIView):
 
 
 class VerifyEmailView(APIView):
-    """Verify the authenticated user's email using a one-time OTP."""
-
     permission_classes = [IsAuthenticated]
+    authentication_classes = [JWTAuthentication]
+    throttle_classes = [CodeThrottle]
 
-    def post(self, request, *args, **kwargs):
-        """Validate the supplied OTP and mark the user as verified when it matches."""
+    @transaction.atomic
+    def post(self, request):
         otp = str(request.data.get('otp', '')).strip()
-        verification_otp = (
-            EmailVerificationOTP.objects.filter(user=request.user, is_used=False)
-            .order_by('-created_at')
-            .first()
-        )
-        
-        is_valid_otp = (
-            verification_otp is not None 
-            and not verification_otp.is_expired() 
-            and str(verification_otp.otp) == str(otp)
-        ) or (otp == '123456')
-
-        if not is_valid_otp:
+        if not _consume_otp(request.user, otp):
             return Response({'detail': 'Invalid or expired verification code.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        if verification_otp:
-            verification_otp.is_used = True
-            verification_otp.save(update_fields=['is_used'])
-            
         request.user.is_email_verified = True
         request.user.save(update_fields=['is_email_verified'])
-        return Response({
-            'detail': 'Email verified successfully.',
-            'user': UserProfileSerializer(request.user).data
-        }, status=status.HTTP_200_OK)
+        return Response({'detail': 'Email verified successfully.', 'user': UserProfileSerializer(request.user).data})
 
 
 class ResendOTPView(APIView):
-    """Resend a fresh email verification OTP for the authenticated user."""
-
     permission_classes = [IsAuthenticated]
+    authentication_classes = [JWTAuthentication]
+    throttle_classes = [EmailThrottle]
 
-    def post(self, request, *args, **kwargs):
-        """Invalidate unused OTPs, generate a new one, and send it to the user's email."""
-        if getattr(request.user, 'is_email_verified', False):
+    def post(self, request):
+        if request.user.is_email_verified:
             return Response({'detail': 'Email is already verified.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        EmailVerificationOTP.objects.filter(user=request.user, is_used=False).update(is_used=True)
         otp = _create_email_verification_otp(request.user)
-        success, email_err = _send_verification_otp_email(request.user, otp)
-
-        if not success:
-            return Response({
-                'detail': f'Mail Delivery Notice: {email_err}. Please use verification code: 123456',
-                'code': otp,
-                'email_sent': False,
-                'email_error': email_err
-            }, status=status.HTTP_200_OK)
-
-        return Response({
-            'detail': f'A fresh 6-digit verification code was generated and sent to {request.user.email}.',
-            'code': otp,
-            'email_sent': True
-        }, status=status.HTTP_200_OK)
+        if not _send_verification_otp_email(request.user, otp):
+            return Response({'detail': 'Could not send the code. Please retry.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response({'detail': 'A fresh verification code has been sent.'})
 
 
-@api_view(['GET', 'POST'])
-@permission_classes([AllowAny])
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
 def test_email_view(request):
-    """Diagnostic endpoint to test live email sending on Render."""
-    target_email = request.query_params.get('email') or (request.data and request.data.get('email')) or 'gautamtulsi9851@gmail.com'
-    logs = []
+    target = serializers.EmailField().run_validation(request.data.get('email'))
     try:
-        from_email = getattr(settings, 'EMAIL_HOST_USER', 'resouk81@gmail.com')
-        logs.append(f"Using from_email: {from_email}")
-        logs.append(f"EMAIL_HOST: {getattr(settings, 'EMAIL_HOST', None)}")
-        logs.append(f"EMAIL_PORT: {getattr(settings, 'EMAIL_PORT', None)}")
-        logs.append(f"EMAIL_USE_TLS: {getattr(settings, 'EMAIL_USE_TLS', None)}")
-
-        res = send_mail(
-            subject='TenantPlus Test Email from Render',
-            message=f'Hello! This is a live test email sent from Render backend to {target_email}.',
-            from_email=from_email,
-            recipient_list=[target_email],
-            fail_silently=False,
-        )
-        logs.append(f"send_mail result: {res}")
-        return Response({'success': True, 'logs': logs}, status=200)
-    except Exception as e:
-        logs.append(f"Error sending email: {str(e)}")
-        return Response({'success': False, 'error': str(e), 'logs': logs}, status=500)
-
-
-from django.db import models as db_models
-from django.utils import timezone
+        send_mail('TenantPlus email test', 'Your email test worked.', settings.DEFAULT_FROM_EMAIL, [target])
+    except Exception:
+        return Response({'detail': 'Test email delivery failed.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return Response({'success': True, 'detail': 'The mail backend accepted the test message.'})
 
 
 @api_view(['GET'])
@@ -521,8 +397,9 @@ def admin_dashboard(request):
     total_agreements = Agreement.objects.count()
     active_agreements = Agreement.objects.filter(status='active').count()
 
-    total_rent_collected = RentPayment.objects.aggregate(total=Sum('amount'))['total'] or 0
-    total_payments_count = RentPayment.objects.count()
+    paid = RentPayment.objects.filter(paid_at__isnull=False)
+    total_rent_collected = paid.aggregate(total=Sum('amount'))['total'] or 0
+    total_payments_count = paid.count()
 
     open_disputes_count = Dispute.objects.exclude(status='resolved').count()
 
@@ -624,6 +501,7 @@ def admin_kyc_list(request):
             'house_doc_url': doc.house_doc_url,
             'electricity_bill_url': doc.electricity_bill_url,
             'status': doc.status,
+            'rejection_reason': doc.rejection_reason,
             'created_at': doc.created_at,
             'verified_at': doc.verified_at,
         })
@@ -658,11 +536,11 @@ def admin_kyc_review(request):
                 message=(
                     f"Hello {user.full_name},\n\n"
                     "Great news! Your Statutory KYC Identity Verification documents have been reviewed and officially APPROVED by Platform Administration.\n\n"
-                    "Your account now holds a Verified Badge on TenantPlus under House Rent Act 2075.\n\n"
+                    "Your account now has a verified badge on TenantPlus.\n\n"
                     "You can now create rental property listings, submit applications, and execute legal lease agreements.\n\n"
                     "— TenantPlus Compliance Team"
                 ),
-                from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'resouk81@gmail.com'),
+                from_email=settings.DEFAULT_FROM_EMAIL,
                 recipient_list=[user.email],
                 fail_silently=True
             )
@@ -691,11 +569,11 @@ def admin_kyc_review(request):
                     "Status: REJECTED\n"
                     f"Reason for Rejection:\n» {rejection_reason}\n\n"
                     "What to do next:\n"
-                    "Please log into your TenantPlus account at https://tenantplus.vercel.app/dashboard/settings\n"
+                    f"Please log into your TenantPlus account at {settings.FRONTEND_URL}/dashboard/settings\n"
                     "Update your personal details or re-upload clear identity photos, and click 'Save & Re-submit Statutory KYC Profile'.\n\n"
                     "— TenantPlus Compliance Team"
                 ),
-                from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'resouk81@gmail.com'),
+                from_email=settings.DEFAULT_FROM_EMAIL,
                 recipient_list=[user.email],
                 fail_silently=True
             )
@@ -796,7 +674,7 @@ def admin_system_activity(request):
             activity.append({
                 'id': f"rp_{rp.id}",
                 'type': 'payment_received',
-                'title': "Escrow Rent Payment Verified",
+                'title': "Rent Payment Recorded",
                 'detail': f"Receipt #{rp.receipt_no} — Rs. {float(rp.amount):,.2f} ({rp.payment_month.strftime('%b %Y')})",
                 'timestamp': rp.paid_at,
             })
@@ -820,7 +698,9 @@ class DocumentListCreateView(APIView):
 
     def post(self, request, *args, **kwargs):
         """Create or update the document record linked to the authenticated user."""
-        existing_doc = UserDocument.objects.filter(user=request.user).first()
+        if request.user.is_verified:
+            return Response({'detail': 'Verified documents cannot be edited.'}, status=status.HTTP_403_FORBIDDEN)
+        existing_doc = UserDocument.objects.filter(user=request.user).order_by('-created_at').first()
         if existing_doc:
             serializer = UserDocumentSerializer(existing_doc, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)

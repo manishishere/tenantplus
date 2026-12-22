@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/useAuth';
+import { useTheme } from '../../context/useTheme';
 import api from '../../services/api';
 import { parseApiError } from '../../utils/errorUtils';
 import { 
@@ -12,7 +12,7 @@ import {
 
 export default function Register() {
   const navigate = useNavigate();
-  const { checkAuth, setUser } = useAuth();
+  const { startSession } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
   const isDark = theme === 'dark';
@@ -93,18 +93,7 @@ export default function Register() {
         password2: password2
       });
 
-      const token = response.data.tokens?.access;
-      if (token) {
-        localStorage.setItem('access_token', token);
-        api.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-      }
-
-      if (response.data.user) {
-        setUser(response.data.user);
-      } else if (checkAuth) {
-        await checkAuth();
-      }
-
+      startSession(response.data);
       navigate('/verify-email');
     } catch (err) {
       console.error(err);
@@ -116,21 +105,21 @@ export default function Register() {
 
   return (
     <div style={{ 
-      height: '100vh', 
-      maxHeight: '100vh',
-      overflow: 'hidden', 
+      minHeight: '100vh',
       background: bgMain, 
       color: textMain, 
       display: 'flex', 
       alignItems: 'center',
       justifyContent: 'center',
       fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif',
-      padding: '0 2rem',
+      padding: '4rem clamp(1rem, 4vw, 3rem) 2rem',
       position: 'relative',
       transition: 'background-color 0.2s ease, color 0.2s ease'
     }}>
       
-      {/* Top Right Theme Switcher */}
+      <button type="button" onClick={() => navigate('/')} style={{ position: 'absolute', top: '1.8rem', left: '2rem', border: 0, background: 'none', color: textMuted, cursor: 'pointer' }}>
+        ← Back to rentals
+      </button>
       <button
         onClick={toggleTheme}
         style={{
@@ -156,21 +145,21 @@ export default function Register() {
       </button>
 
       {/* Centered Spaced Container */}
-      <div style={{ 
-        width: '100%', 
+      <div className="auth-shell" style={{
+        width: '100%',
         maxWidth: '1180px',
         margin: '0 auto',
         display: 'grid', 
-        gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
         gap: '4rem',
         alignItems: 'center'
       }}>
         
         {/* LEFT COLUMN: MINIMALIST BRANDING & FEATURE ROWS */}
-        <div style={{ 
-          display: 'flex', 
+        <div className="auth-intro" style={{
+          display: 'flex',
           flexDirection: 'column', 
-          justify: 'space-between',
+          justifyContent: 'space-between',
           height: '100%',
           maxHeight: '560px',
           paddingRight: '1rem'
@@ -217,7 +206,7 @@ export default function Register() {
 
             {/* Short Supporting Sentence */}
             <p style={{ color: textMuted, fontSize: '1rem', lineHeight: 1.55, margin: '0 0 2rem 0', maxWidth: '420px' }}>
-              Verified landlords, secure escrow payments, and digital lease agreements—all in one place.
+              Find a rental, review applications and manage your lease in one place.
             </p>
 
             {/* 3 Simple Feature Rows */}
@@ -229,7 +218,7 @@ export default function Register() {
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
                 <Lock size={19} color="#2563EB" style={{ flexShrink: 0 }} />
-                <span style={{ fontWeight: 600, fontSize: '0.925rem', color: textMain }}>eSewa Escrow Protection</span>
+                <span style={{ fontWeight: 600, fontSize: '0.925rem', color: textMain }}>Rent tracking and PDF receipts</span>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>

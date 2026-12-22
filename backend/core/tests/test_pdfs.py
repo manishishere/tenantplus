@@ -1,5 +1,6 @@
 import datetime
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 from properties.models import Property
@@ -22,6 +23,7 @@ class PDFGenerationTests(APITestCase):
         self.payment = RentPayment.objects.create(
             agreement=self.agreement,
             amount=100,
+            paid_at=timezone.now(),
             payment_month=datetime.date.today()
         )
 
@@ -36,3 +38,11 @@ class PDFGenerationTests(APITestCase):
         response = self.client.get(f'/api/rent-payments/{self.payment.id}/receipt/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response['Content-Type'], 'application/pdf')
+
+    def test_unpaid_payment_has_no_receipt(self):
+        self.payment.paid_at = None
+        self.payment.receipt_no = ''
+        self.payment.save()
+        self.client.force_authenticate(user=self.tenant)
+        response = self.client.get(f'/api/rent-payments/{self.payment.id}/receipt/')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

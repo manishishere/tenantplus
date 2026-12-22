@@ -146,6 +146,7 @@ class EmailVerificationOTP(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='email_otps')
+    pending_email = models.EmailField(null=True, blank=True)
     otp = models.CharField(max_length=6)
     created_at = models.DateTimeField(auto_now_add=True)
     is_used = models.BooleanField(default=False)
@@ -154,7 +155,7 @@ class EmailVerificationOTP(models.Model):
         return timezone.now() > self.created_at + timedelta(minutes=10)
 
     def __str__(self):
-        return f"Email OTP {self.otp} for {self.user.email} (used={self.is_used})"
+        return f"Email verification for {self.user.email} (used={self.is_used})"
 
 
 class BroadcastNotice(models.Model):

@@ -1,18 +1,17 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
-import { 
-  Users, 
-  Check, 
-  X, 
-  Clock, 
-  AlertCircle, 
-  FilterX, 
+import {
+  Users,
+  Check,
+  X,
+  Clock,
+  AlertCircle,
+  FilterX,
   Search,
   Calendar,
   ShieldCheck,
-  Award,
   MessageSquare,
   Mail,
   Phone,
@@ -24,7 +23,7 @@ import {
 
 export default function ApplicationsList() {
   const navigate = useNavigate();
-  const { user, role } = useAuth();
+  const { role } = useAuth();
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -175,7 +174,7 @@ export default function ApplicationsList() {
       {/* Header */}
       <div style={{ marginBottom: '2rem' }}>
         <h1 style={{ margin: 0, fontSize: '1.875rem' }}>Lease Applications</h1>
-        <p style={{ color: 'var(--text-muted)', marginTop: '0.25rem' }}>Review, manage, and process all incoming tenancy applications.</p>
+        <p style={{ color: 'var(--text-muted)', marginTop: '0.25rem' }}>{role === 'tenant' ? 'Track your offers and withdraw pending applications.' : 'Review offers and respond to applicants.'}</p>
       </div>
 
       {error && (
@@ -236,7 +235,7 @@ export default function ApplicationsList() {
           <p style={{ color: 'var(--text-muted)', marginTop: '0.5rem' }}>
             {searchQuery || statusFilter 
               ? "No tenancy applications match your current filters."
-              : "You haven't received any tenancy applications yet."}
+              : (role === 'tenant' ? 'Your applications will appear here.' : 'No incoming applications yet.')}
           </p>
         </div>
       ) : (
@@ -343,7 +342,7 @@ export default function ApplicationsList() {
                           {/* Chat Button (Only available AFTER acceptance) */}
                           {app.status === 'accepted' && (
                             <button
-                              onClick={() => handleStartChat(tenantObj.id, app.property?.id)}
+                              onClick={() => handleStartChat(role === 'tenant' ? app.property.landlord : tenantObj.id, app.property?.id)}
                               style={{
                                 background: 'var(--pill-bg)',
                                 border: '1px solid var(--pill-border)',
@@ -520,14 +519,14 @@ export default function ApplicationsList() {
                 {selectedAppModal.status === 'accepted' && (
                   <button
                     onClick={() => {
-                      const tId = selectedAppModal.tenant?.id || selectedAppModal.applicant?.id;
+                      const tId = role === 'tenant' ? selectedAppModal.property.landlord : selectedAppModal.tenant?.id;
                       const pId = selectedAppModal.property?.id;
                       setSelectedAppModal(null);
                       handleStartChat(tId, pId);
                     }}
                     style={{ background: 'var(--pill-bg)', border: '1px solid var(--pill-border)', color: 'var(--primary-indigo)', padding: '0.5rem 1rem', borderRadius: '0.5rem', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
                   >
-                    <MessageSquare size={15} /> Chat with Tenant
+                    <MessageSquare size={15} /> Chat with {role === 'tenant' ? 'Landlord' : 'Tenant'}
                   </button>
                 )}
               </div>

@@ -1,23 +1,18 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
 import DigitalSignatureModal from '../../components/Agreements/DigitalSignatureModal';
-import { 
-  FileText, 
-  Download, 
-  Building2, 
-  Calendar, 
-  AlertCircle, 
-  CheckCircle2, 
-  XCircle, 
-  Clock, 
-  ShieldCheck, 
+import {
+  FileText,
+  Download,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  ShieldCheck,
   RefreshCw,
   PenTool,
   Lock,
-  ChevronRight,
-  Undo2,
   MessageSquare,
   CreditCard
 } from 'lucide-react';
@@ -34,7 +29,6 @@ export default function AgreementsList() {
   const [sigModalAgreement, setSigModalAgreement] = useState(null);
   const [showWitnessModal, setShowWitnessModal] = useState(false);
   const [showRenewalModal, setShowRenewalModal] = useState(false);
-  const [renewalSuccess, setRenewalSuccess] = useState(false);
   const [witnessForm, setWitnessForm] = useState({
     witness1_name: '',
     witness1_citizenship: '',
@@ -46,13 +40,9 @@ export default function AgreementsList() {
   // Advance Payment State
   const [advancePayLoading, setAdvancePayLoading] = useState(false);
   const [advancePayError, setAdvancePayError] = useState('');
-  const [lateFeeLoading, setLateFeeLoading] = useState({});
 
   // Countdown timer state (seconds remaining until 24h deadline)
   const [advanceCountdowns, setAdvanceCountdowns] = useState({});
-
-  // Lease Renewal Grace Period & Status State
-  const [renewalState, setRenewalState] = useState({});
 
   // Bug 2 Fix — Renewal modal state variables (were missing, causing ReferenceError crash)
   const [adjustRentChecked, setAdjustRentChecked] = useState(false);
@@ -200,18 +190,6 @@ export default function AgreementsList() {
     } catch (err) {
       setAdvancePayError(err.response?.data?.detail || 'Failed to initiate advance payment.');
       setAdvancePayLoading(false);
-    }
-  };
-
-  const handleApplyLateFee = async (paymentId) => {
-    setLateFeeLoading(prev => ({ ...prev, [paymentId]: true }));
-    try {
-      await api.post(`/rent-payments/${paymentId}/apply-late-fee/`);
-      await fetchAgreements();
-    } catch (err) {
-      alert(err.response?.data?.detail || 'Failed to apply late fee.');
-    } finally {
-      setLateFeeLoading(prev => ({ ...prev, [paymentId]: false }));
     }
   };
 

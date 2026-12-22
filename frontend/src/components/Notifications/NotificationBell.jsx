@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
-import { Bell, CheckCircle2, FileText, DollarSign, Wrench, Users, Clock, AlertCircle } from 'lucide-react';
+import { Bell, CheckCircle2 } from 'lucide-react';
 
 function formatRelativeTime(dateStr) {
   if (!dateStr) return 'Just now';
@@ -24,17 +24,19 @@ export default function NotificationBell() {
   const [loading, setLoading] = useState(false);
   const dropdownRef = useRef(null);
 
+  const userId = user?.id;
+  const storageKey = 'read_notification_ids:' + userId;
   const [readIds, setReadIds] = useState(() => {
     try {
-      const saved = localStorage.getItem('read_notification_ids');
+      const saved = localStorage.getItem(storageKey);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
 
-  const fetchRealNotifications = async () => {
-    if (!user) return;
+  const fetchRealNotifications = useCallback(async () => {
+    if (!userId) return;
     setLoading(true);
     try {
       const [appsRes, agsRes, utilsRes, maintRes] = await Promise.allSettled([
@@ -77,7 +79,7 @@ export default function NotificationBell() {
             realList.push({
               id: `ag-adv-${ag.id}`,
               title: 'Awaiting Advance Payment',
-              message: `Tenant has 24h to pay advance rent for ${ag.property?.title || 'property'}.`,
+              message: `Waiting for advance rent for ${ag.property?.title || 'property'}.`,
               timestamp: formatRelativeTime(ag.created_at),
               rawDate: new Date(ag.created_at || Date.now()),
               type: 'agreement',
@@ -117,7 +119,7 @@ export default function NotificationBell() {
             realList.push({
               id: `ag-adv-tenant-${ag.id}`,
               title: 'Advance Rent Payment Required',
-              message: `Pay Rs. ${parseFloat(ag.advance_amount || ag.rent_amount || 0).toLocaleString()} advance within 24h to activate agreement for ${ag.property?.title || 'property'}.`,
+              message: `Pay Rs. ${parseFloat(ag.advance_amount || ag.rent_amount || 0).toLocaleString()} in advance for ${ag.property?.title || 'property'}.`,
               timestamp: formatRelativeTime(ag.created_at),
               rawDate: new Date(ag.created_at || Date.now()),
               type: 'agreement',
@@ -155,8 +157,8 @@ export default function NotificationBell() {
           if (u.status === 'unpaid' || u.status === 'overdue') {
             realList.push({
               id: `util-unpaid-${u.id}`,
-              title: `Utility Bill ${u.status === 'overdue' ? 'Overdue' : 'Issued'}`,
-              message: `Monthly utility bill of Rs. ${parseFloat(u.total_amount || 0).toLocaleString()} is ${u.status === 'overdue' ? 'overdue' : 'due'}.`,
+              title: `Monthly bill ${u.status === 'overdue' ? 'Overdue' : 'Issued'}`,
+              message: `Monthly bill of Rs. ${parseFloat(u.total_amount || 0).toLocaleString()} is ${u.status === 'overdue' ? 'overdue' : 'due'}.`,
               timestamp: formatRelativeTime(u.created_at),
               rawDate: new Date(u.created_at || Date.now()),
               type: 'utility',
@@ -166,9 +168,9 @@ export default function NotificationBell() {
         });
 
         safeMaints.forEach(m => {
-          if (m.status === 'in_progress' || m.status === 'completed') {
+          if (m.status === 'in_progress' || m.status === 'resolved') {
             realList.push({
-              id: `maint-tenant-${m.id}`,
+              id: `maint-tenant-${m.id}-${m.status}`,
               title: 'Maintenance Update',
               message: `"${m.title}" status updated to ${m.status.replace('_', ' ')}.`,
               timestamp: formatRelativeTime(m.updated_at || m.created_at),
@@ -189,13 +191,13 @@ export default function NotificationBell() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [userId, role]);
 
   useEffect(() => {
     fetchRealNotifications();
     const interval = setInterval(fetchRealNotifications, 15000);
     return () => clearInterval(interval);
-  }, [user, role]);
+  }, [fetchRealNotifications]);
 
   // Click outside to close
   useEffect(() => {
@@ -213,13 +215,13 @@ export default function NotificationBell() {
   const markAllAsRead = () => {
     const allIds = notifications.map(n => n.id);
     setReadIds(allIds);
-    localStorage.setItem('read_notification_ids', JSON.stringify(allIds));
+    localStorage.setItem(storageKey, JSON.stringify(allIds));
   };
 
   const handleNotificationClick = (item) => {
     const updated = [...new Set([...readIds, item.id])];
     setReadIds(updated);
-    localStorage.setItem('read_notification_ids', JSON.stringify(updated));
+    localStorage.setItem(storageKey, JSON.stringify(updated));
     setIsOpen(false);
     navigate(item.link);
   };

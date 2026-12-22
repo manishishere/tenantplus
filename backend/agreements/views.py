@@ -46,6 +46,7 @@ class AgreementListView(APIView):
         else:
             queryset = Agreement.objects.none()
 
+        queryset = queryset.select_related('property', 'tenant', 'landlord', 'renewal_proposed_by')
         paginator = AgreementPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)
         if page is not None:
@@ -81,7 +82,11 @@ class AgreementAcknowledgeView(APIView):
         if request.user != agreement.tenant and request.user != agreement.landlord:
             return Response({'detail': 'You do not have access to this agreement.'}, status=status.HTTP_403_FORBIDDEN)
 
-        action = request.data.get('action', 'approve')  # 'approve' or 'reject'
+        if agreement.status not in (Agreement.STATUS_ACTIVE, Agreement.STATUS_PENDING_ADVANCE):
+            return Response({'detail': 'This agreement is closed.'}, status=status.HTTP_400_BAD_REQUEST)
+        action = request.data.get('action', 'approve')
+        if action not in ('approve', 'reject'):
+            return Response({'detail': 'Invalid action.'}, status=status.HTTP_400_BAD_REQUEST)
         reason = request.data.get('reason', '')
 
         if action == 'approve':
@@ -90,10 +95,9 @@ class AgreementAcknowledgeView(APIView):
             elif request.user == agreement.landlord:
                 agreement.landlord_acknowledged = True
 
-            # If both parties have acknowledged, mark doc status as acknowledged & agreement active
+            # Acknowledgment does not settle the advance payment.
             if agreement.tenant_acknowledged and agreement.landlord_acknowledged:
                 agreement.signed_doc_status = 'acknowledged'
-                agreement.status = Agreement.STATUS_ACTIVE
 
         elif action == 'reject':
             # Reset mutual acknowledgments on rejection, require re-upload

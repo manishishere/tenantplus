@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Scale, Send, X, Sparkles, HelpCircle, CheckCircle2, ShieldCheck, RefreshCw } from 'lucide-react';
+import { Scale, Send, X } from 'lucide-react';
 import './AiRightsChatbot.css';
 
 const KNOWLEDGE_BASE = [

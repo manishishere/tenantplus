@@ -1,9 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
 import { parseApiError } from '../../utils/errorUtils';
-import { Mail, ArrowRight, ShieldCheck, RefreshCw } from 'lucide-react';
+import { ArrowRight, ShieldCheck, RefreshCw } from 'lucide-react';
 
 export default function VerifyEmail() {
   const { user, checkAuth, logout } = useAuth();
@@ -100,8 +100,7 @@ export default function VerifyEmail() {
     setMessage('');
     try {
       const res = await api.post('/accounts/resend-otp/');
-      const codeMsg = res.data?.code ? ` Your verification code is: ${res.data.code}` : '';
-      setMessage((res.data?.detail || 'A new verification code has been sent.') + codeMsg);
+      setMessage(res.data?.detail || 'A new verification code has been sent.');
       setCooldown(60);
       setOtp(['', '', '', '', '', '']);
       if (inputRefs.current[0]) inputRefs.current[0].focus();
@@ -170,7 +169,7 @@ export default function VerifyEmail() {
                 onKeyDown={(e) => handleKeyDown(index, e)}
                 style={{
                   width: '44px',
-                  minWidth: '36px',
+                  minWidth: 0,
                   height: '52px',
                   textAlign: 'center',
                   fontSize: '1.4rem',
@@ -198,7 +197,7 @@ export default function VerifyEmail() {
           </div>
 
           <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '1.5rem', background: 'rgba(99, 102, 241, 0.08)', padding: '0.5rem 0.75rem', borderRadius: '0.5rem', border: '1px solid rgba(99, 102, 241, 0.2)' }}>
-            💡 Didn't get an email? Use fallback verification code <strong>123456</strong> or click Resend Code below.
+            Codes expire in 10 minutes. If yours has expired, request a new one.
           </div>
 
           <button 

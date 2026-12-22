@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../context/useAuth';
+import { useTheme } from '../../context/useTheme';
 import ForgotPasswordModal from '../../components/Auth/ForgotPasswordModal';
 import { 
   LogIn, AlertCircle, Building2, ShieldCheck, Lock, 
@@ -18,6 +18,10 @@ export default function Login() {
   const { login, isLoading } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
+  const location = useLocation();
+  const demo = import.meta.env.DEV && !import.meta.env.VITE_API_BASE_URL &&
+    ['localhost', '127.0.0.1'].includes(window.location.hostname) &&
+    new URLSearchParams(location.search).has('demo');
 
   const isDark = theme === 'dark';
   const bgMain = isDark ? '#0B0B0D' : '#F8FAFC';
@@ -39,7 +43,8 @@ export default function Login() {
 
     const result = await login(email, password);
     if (result.success) {
-      navigate('/dashboard');
+      const from = location.state?.from;
+      navigate(from?.pathname?.startsWith('/') ? from : '/dashboard', { replace: true });
     } else {
       setError(result.error);
     }
@@ -47,21 +52,21 @@ export default function Login() {
 
   return (
     <div style={{ 
-      height: '100vh', 
-      maxHeight: '100vh',
-      overflow: 'hidden', 
+      minHeight: '100vh',
       background: bgMain, 
       color: textMain, 
       display: 'flex', 
       alignItems: 'center',
       justifyContent: 'center',
       fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif',
-      padding: '0 2rem',
+      padding: '4rem clamp(1rem, 4vw, 3rem) 2rem',
       position: 'relative',
       transition: 'background-color 0.2s ease, color 0.2s ease'
     }}>
       
-      {/* Top Right Theme Switcher */}
+      <button type="button" onClick={() => navigate('/')} style={{ position: 'absolute', top: '1.8rem', left: '2rem', border: 0, background: 'none', color: textMuted, cursor: 'pointer' }}>
+        ← Back to rentals
+      </button>
       <button
         onClick={toggleTheme}
         style={{
@@ -87,21 +92,21 @@ export default function Login() {
       </button>
 
       {/* Centered Spaced Container */}
-      <div style={{ 
-        width: '100%', 
+      <div className="auth-shell" style={{
+        width: '100%',
         maxWidth: '1180px',
         margin: '0 auto',
         display: 'grid', 
-        gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
         gap: '4rem',
         alignItems: 'center'
       }}>
         
         {/* LEFT COLUMN: MINIMALIST BRANDING & FEATURE ROWS */}
-        <div style={{ 
-          display: 'flex', 
+        <div className="auth-intro" style={{
+          display: 'flex',
           flexDirection: 'column', 
-          justify: 'space-between',
+          justifyContent: 'space-between',
           height: '100%',
           maxHeight: '560px',
           paddingRight: '1rem'
@@ -148,7 +153,7 @@ export default function Login() {
 
             {/* Short Supporting Sentence */}
             <p style={{ color: textMuted, fontSize: '1rem', lineHeight: 1.55, margin: '0 0 2rem 0', maxWidth: '420px' }}>
-              Verified landlords, secure escrow payments, and digital lease agreements—all in one place.
+              Find a rental, review applications and manage your lease in one place.
             </p>
 
             {/* 3 Simple Feature Rows */}
@@ -160,7 +165,7 @@ export default function Login() {
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
                 <Lock size={19} color="#2563EB" style={{ flexShrink: 0 }} />
-                <span style={{ fontWeight: 600, fontSize: '0.925rem', color: textMain }}>eSewa Escrow Protection</span>
+                <span style={{ fontWeight: 600, fontSize: '0.925rem', color: textMain }}>Rent tracking and PDF receipts</span>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
@@ -226,6 +231,9 @@ export default function Login() {
               </p>
             </header>
 
+            {location.state?.passwordChanged && (
+              <p role="status">Password changed. Sign in with your new password.</p>
+            )}
             {error && (
               <div style={{ 
                 display: 'flex', 
@@ -245,14 +253,26 @@ export default function Login() {
               </div>
             )}
 
+            {demo && (
+              <div className="demo-logins">
+                Local demo
+                {['tenant', 'landlord'].map(role => (
+                  <button key={role} type="button" onClick={() => {
+                    setEmail(role + '@example.test');
+                    setPassword('TenantPlus-Demo-26!');
+                    setError(null);
+                  }}>{role === 'tenant' ? 'Tenant' : 'Landlord'}</button>
+                ))}
+              </div>
+            )}
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
               
               <div>
-                <label style={{ fontSize: '0.8rem', fontWeight: 600, color: textMuted, display: 'block', marginBottom: '0.35rem' }}>
+                <label htmlFor="login-email" style={{ fontSize: '0.8rem', fontWeight: 600, color: textMuted, display: 'block', marginBottom: '0.35rem' }}>
                   Email Address
                 </label>
                 <input
-                  type="email"
+                  id="login-email" autoComplete="email" type="email"
                   placeholder="name@example.com"
                   required
                   value={email}
@@ -274,7 +294,7 @@ export default function Login() {
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-                  <label style={{ fontSize: '0.8rem', fontWeight: 600, color: textMuted, margin: 0 }}>
+                  <label htmlFor="login-password" style={{ fontSize: '0.8rem', fontWeight: 600, color: textMuted, margin: 0 }}>
                     Password
                   </label>
                   <button
@@ -295,7 +315,7 @@ export default function Login() {
 
                 <div style={{ position: 'relative' }}>
                   <input
-                    type={showPassword ? 'text' : 'password'}
+                    id="login-password" autoComplete="current-password" type={showPassword ? 'text' : 'password'}
                     placeholder="••••••••"
                     required
                     value={password}
@@ -315,6 +335,7 @@ export default function Login() {
                   />
                   <button
                     type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowPassword(!showPassword)}
                     style={{
                       position: 'absolute',

@@ -66,3 +66,18 @@ class MoveOutInspection(models.Model):
         if previous_is_finalized is False and self.is_finalized and self.agreement.status != self.agreement.STATUS_TERMINATED:
             self.agreement.status = self.agreement.STATUS_TERMINATED
             self.agreement.save()
+
+
+class ConditionChecklist(models.Model):
+    """A participant's notes, separate from the final move-out assessment."""
+
+    agreement = models.ForeignKey('agreements.Agreement', on_delete=models.CASCADE)
+    author = models.ForeignKey('accounts.User', on_delete=models.CASCADE)
+    phase = models.CharField(max_length=8, choices=[('move_in', 'Move in'), ('move_out', 'Move out')])
+    items = models.JSONField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['agreement', 'author', 'phase'], name='unique_inspection_checklist'),
+        ]

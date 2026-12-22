@@ -1,13 +1,25 @@
 import { useState, useEffect, useRef } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/useAuth';
+import { useTheme } from '../../context/useTheme';
 import api from '../../services/api';
 import NotificationBell from '../Notifications/NotificationBell';
-import { 
-  Home, FileText, Wrench, Settings, Menu, X, LogOut, 
-  Building2, Users, DollarSign, Sun, Moon, ClipboardCheck, 
-  MessageSquare, Megaphone
+import {
+  Home,
+  FileText,
+  Wrench,
+  Settings,
+  Menu,
+  X,
+  LogOut,
+  Building2,
+  Users,
+  DollarSign,
+  Sun,
+  Moon,
+  ClipboardCheck,
+  MessageSquare,
+  Megaphone
 } from 'lucide-react';
 
 export default function DashboardLayout() {
@@ -17,7 +29,7 @@ export default function DashboardLayout() {
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [unreadMaintenanceCount, setUnreadMaintenanceCount] = useState(0);
   const [activeBroadcastNotice, setActiveBroadcastNotice] = useState('');
-  const [dismissedNotice, setDismissedNotice] = useState(false);
+  const [dismissedNotice, setDismissedNotice] = useState('');
 
   // KYC photo + avatar dropdown
   const [profilePhoto, setProfilePhoto] = useState(null);
@@ -65,10 +77,8 @@ export default function DashboardLayout() {
     try {
       const res = await api.get('/accounts/broadcast-notice/');
       const msg = res.data?.active_notice || '';
-      if (msg !== activeBroadcastNotice) {
-        setActiveBroadcastNotice(msg);
-      }
-    } catch (err) {
+      setActiveBroadcastNotice(msg);
+    } catch {
       // silent catch for notice polling
     }
   };
@@ -93,7 +103,7 @@ export default function DashboardLayout() {
         const activeCount = tickets.filter(t => t && (t.status === 'pending' || t.status === 'in_progress')).length;
         setUnreadMaintenanceCount(activeCount);
       }
-    } catch (err) {
+    } catch {
       // silent catch for nav polling
     }
   };
@@ -155,7 +165,7 @@ export default function DashboardLayout() {
             </span>
           </div>
           <button 
-            className="mobile-menu-btn" 
+            className="mobile-menu-btn" aria-label="Close navigation"
             style={{ marginLeft: 'auto' }}
             onClick={() => setSidebarOpen(false)}
           >
@@ -210,7 +220,7 @@ export default function DashboardLayout() {
           
           {/* Footer Settings & Logout — now also accessible from avatar dropdown */}
           <div style={{ marginTop: 'auto', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
-            <NavLink to="/dashboard/settings" className="nav-link">
+            <NavLink to="/dashboard/settings" onClick={() => setSidebarOpen(false)} className="nav-link">
               <Settings size={19} /> Settings
             </NavLink>
             <button 
@@ -229,7 +239,7 @@ export default function DashboardLayout() {
         <header className="top-bar">
           <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem' }}>
             <button 
-              className="mobile-menu-btn"
+              className="mobile-menu-btn" aria-label="Open navigation"
               onClick={() => setSidebarOpen(true)}
               style={{ padding: 0 }}
             >
@@ -239,7 +249,7 @@ export default function DashboardLayout() {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem' }}>
             {/* Notification Bell Dropdown */}
-            <NotificationBell />
+            {role !== 'admin' && <NotificationBell key={user?.id} />}
 
             {/* Theme Toggle Button */}
             <button 
@@ -345,7 +355,7 @@ export default function DashboardLayout() {
         </header>
         
         {/* PLATFORM BROADCAST NOTICE BANNER */}
-        {activeBroadcastNotice && !dismissedNotice && (
+        {activeBroadcastNotice && activeBroadcastNotice !== dismissedNotice && (
           <div style={{
             background: 'rgba(245, 158, 11, 0.14)',
             borderBottom: '1px solid rgba(245, 158, 11, 0.35)',
@@ -374,7 +384,7 @@ export default function DashboardLayout() {
               {activeBroadcastNotice}
             </div>
             <button
-              onClick={() => setDismissedNotice(true)}
+              onClick={() => setDismissedNotice(activeBroadcastNotice)}
               style={{ background: 'none', border: 'none', color: '#f59e0b', cursor: 'pointer', fontWeight: 700, fontSize: '0.8rem' }}
             >
               Dismiss

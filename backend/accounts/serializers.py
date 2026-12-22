@@ -1,8 +1,10 @@
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
-from .models import PasswordResetToken, UserDocument
+from .models import UserDocument
 
 User = get_user_model()
 
@@ -10,9 +12,19 @@ User = get_user_model()
 class RegisterSerializer(serializers.ModelSerializer):
     """Validate and create a new tenant or landlord account for public registration."""
 
-    password = serializers.CharField(write_only=True)
-    password2 = serializers.CharField(write_only=True)
-    role = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password2 = serializers.CharField(write_only=True, trim_whitespace=False)
+    email = serializers.EmailField(max_length=254)
+    role = serializers.CharField(required=False)
+
+    def validate_email(self, value):
+        if User.objects.filter(email__iexact=value).exists():
+            raise ValidationError('An account with this email already exists. Please sign in to continue.')
+        return value.lower()
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
 
     class Meta:
         model = User
@@ -43,15 +55,26 @@ class LoginSerializer(serializers.Serializer):
     """Validate login payloads for the authentication endpoint."""
 
     email = serializers.EmailField(write_only=True)
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
 
 
 class UserProfileSerializer(serializers.ModelSerializer):
     """Expose safe read-only profile information to authenticated users."""
 
+    checkout_enabled = serializers.SerializerMethodField()
+    kyc_status = serializers.SerializerMethodField()
+
+    def get_checkout_enabled(self, user):
+        return bool(settings.ESEWA_SECRET_KEY)
+
+    def get_kyc_status(self, user):
+        if user.is_verified:
+            return 'approved'
+        return user.documents.order_by('-created_at').values_list('status', flat=True).first()
+
     class Meta:
         model = User
-        fields = ('id', 'full_name', 'email', 'phone', 'role', 'is_email_verified', 'is_verified', 'created_at')
+        fields = ('checkout_enabled', 'kyc_status', 'id', 'full_name', 'email', 'phone', 'role', 'is_email_verified', 'is_verified', 'created_at')
         read_only_fields = fields
 
 
@@ -66,9 +89,13 @@ class UpdateProfileSerializer(serializers.ModelSerializer):
 class ChangePasswordSerializer(serializers.Serializer):
     """Validate password change requests for logged-in users."""
 
-    old_password = serializers.CharField(write_only=True)
-    new_password = serializers.CharField(write_only=True)
-    new_password2 = serializers.CharField(write_only=True)
+    old_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    new_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    new_password2 = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate_new_password(self, value):
+        validate_password(value)
+        return value
 
     def validate(self, attrs):
         if attrs['new_password'] != attrs['new_password2']:
@@ -94,7 +121,7 @@ class UserDocumentSerializer(serializers.ModelSerializer):
             'user_photo', 'doc_type', 'doc_number', 'doc_url', 'back_doc_url',
             'house_doc_url', 'electricity_bill_url', 'status', 'rejection_reason', 'verified_at', 'created_at'
         )
-        read_only_fields = ('user', 'status', 'verified_at', 'created_at')
+        read_only_fields = ('user', 'status', 'rejection_reason', 'verified_at', 'created_at')
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
@@ -103,16 +130,19 @@ class PasswordResetRequestSerializer(serializers.Serializer):
     email = serializers.EmailField()
 
     def validate_email(self, value):
-        User.objects.filter(email=value).exists()
-        return value
+        return value.lower()
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):
     """Validate password reset confirmation payloads."""
 
     token = serializers.CharField(write_only=True)
-    new_password = serializers.CharField(write_only=True)
-    new_password2 = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    new_password2 = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate_new_password(self, value):
+        validate_password(value)
+        return value
 
     def validate(self, attrs):
         if attrs['new_password'] != attrs['new_password2']:

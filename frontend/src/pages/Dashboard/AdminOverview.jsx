@@ -1,10 +1,32 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import api from '../../services/api';
 import { parseApiError } from '../../utils/errorUtils';
-import { 
-  Users, Building2, ShieldCheck, DollarSign, AlertTriangle, 
-  CheckCircle, CheckCircle2, Search, RefreshCw, Mail, Activity, Megaphone,
-  Database, Server, Layers, Download, Check, Eye, Camera, UserCheck, FileText, Zap, ExternalLink, Lock, MapPin, X
+import {
+  Users,
+  Building2,
+  ShieldCheck,
+  DollarSign,
+  AlertTriangle,
+  CheckCircle,
+  CheckCircle2,
+  Search,
+  RefreshCw,
+  Mail,
+  Activity,
+  Megaphone,
+  Database,
+  Server,
+  Layers,
+  Download,
+  Eye,
+  Camera,
+  UserCheck,
+  FileText,
+  Zap,
+  ExternalLink,
+  Lock,
+  MapPin,
+  X
 } from 'lucide-react';
 
 export default function AdminOverview() {
@@ -61,6 +83,21 @@ export default function AdminOverview() {
   const [maintenanceList, setMaintenanceList] = useState([]);
   const [loadingMaintenance, setLoadingMaintenance] = useState(false);
 
+  const fetchUsersList = useCallback(async () => {
+    setLoadingUsers(true);
+    try {
+      let url = '/accounts/users?';
+      if (userRoleFilter !== 'all') url += `role=${userRoleFilter}&`;
+      if (userSearchQuery) url += `search=${encodeURIComponent(userSearchQuery)}&`;
+      const res = await api.get(url);
+      setUsersList(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error('Failed to fetch users:', err);
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, [userRoleFilter, userSearchQuery]);
+
   useEffect(() => {
     fetchMetrics();
     fetchSystemHealth();
@@ -77,7 +114,7 @@ export default function AdminOverview() {
     if (activeTab === 'disputes') fetchDisputes();
     if (activeTab === 'agreements') fetchAgreementsList();
     if (activeTab === 'maintenance') fetchMaintenanceList();
-  }, [activeTab, kycFilter, userRoleFilter, userSearchQuery, propSearchQuery]);
+  }, [activeTab, fetchUsersList]);
 
   const fetchAgreementsList = async () => {
     setLoadingAgreements(true);
@@ -106,11 +143,14 @@ export default function AdminOverview() {
   };
 
   const fetchMetrics = async () => {
+    setLoadingMetrics(true);
     try {
       const res = await api.get('/accounts/admin/dashboard/');
       setMetrics(res.data?.metrics || res.data || null);
     } catch (err) {
       console.error('Failed to fetch admin metrics:', err);
+    } finally {
+      setLoadingMetrics(false);
     }
   };
 
@@ -167,21 +207,6 @@ export default function AdminOverview() {
     } catch (err) {
       setAnimatingOutIds(prev => prev.filter(id => id !== docId));
       setActionMsg({ type: 'error', text: parseApiError(err, `Failed to ${action} KYC document.`) });
-    }
-  };
-
-  const fetchUsersList = async () => {
-    setLoadingUsers(true);
-    try {
-      let url = '/accounts/users?';
-      if (userRoleFilter !== 'all') url += `role=${userRoleFilter}&`;
-      if (userSearchQuery) url += `search=${encodeURIComponent(userSearchQuery)}&`;
-      const res = await api.get(url);
-      setUsersList(Array.isArray(res.data) ? res.data : []);
-    } catch (err) {
-      console.error('Failed to fetch users:', err);
-    } finally {
-      setLoadingUsers(false);
     }
   };
 
@@ -281,8 +306,8 @@ export default function AdminOverview() {
     setTestEmailSending(true);
     setTestEmailResult(null);
     try {
-      const res = await api.get(`/test-email/?email=${encodeURIComponent(testEmailAddr)}`);
-      setTestEmailResult({ success: true, text: res.data?.logs?.join('\n') || 'Email sent successfully!' });
+      const res = await api.post('/accounts/test-email/', { email: testEmailAddr });
+      setTestEmailResult({ success: true, text: res.data?.detail || 'Email sent successfully!' });
     } catch (err) {
       setTestEmailResult({ success: false, text: parseApiError(err, 'Failed to send test email.') });
     } finally {
@@ -757,7 +782,7 @@ export default function AdminOverview() {
                 onChange={e => setSystemAnnouncement(e.target.value)}
                 style={{ flex: 1, padding: '0.75rem 1rem', borderRadius: '0.625rem', border: '1px solid var(--border-color)', background: 'var(--bg-input)', color: 'var(--text-main)' }}
               />
-              <button type="submit" className="btn-primary" style={{ padding: '0.75rem 1.35rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <button type="submit" disabled={announcementLoading || !systemAnnouncement.trim()} className="btn-primary" style={{ padding: '0.75rem 1.35rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
                 <Megaphone size={15} /> Publish Notice
               </button>
             </form>
@@ -1399,7 +1424,7 @@ export default function AdminOverview() {
                               a.href = url;
                               a.download = `Agreement_${ag.id.slice(0, 8)}.pdf`;
                               a.click();
-                            } catch (e) { alert('Failed to download PDF'); }
+                            } catch { alert('Failed to download PDF'); }
                           }}
                           style={{ padding: '0.35rem 0.75rem', borderRadius: '0.375rem', fontSize: '0.775rem', fontWeight: 700, background: 'var(--pill-bg)', color: 'var(--primary-indigo)', border: '1px solid var(--pill-border)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
                         >

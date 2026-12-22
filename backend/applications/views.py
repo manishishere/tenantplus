@@ -1,4 +1,8 @@
-from datetime import date
+from datetime import timedelta
+
+from django.utils import timezone
+from properties.models import Property
+from agreements.models import Agreement
 
 from dateutil.relativedelta import relativedelta
 from django.db import transaction
@@ -48,6 +52,7 @@ class ApplicationListCreateView(APIView):
         else:
             queryset = Application.objects.none()
 
+        queryset = queryset.select_related('tenant', 'property')
         paginator = ApplicationPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)
         if page is not None:
@@ -57,6 +62,7 @@ class ApplicationListCreateView(APIView):
         serializer = ApplicationListSerializer(queryset, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         """Create a new application for the authenticated tenant."""
         if not IsTenant().has_permission(request, self):
@@ -87,12 +93,13 @@ class ApplicationStatusUpdateView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
         """Update an application's status and create an agreement on acceptance."""
         if not IsLandlord().has_permission(request, self):
             return Response({'detail': 'Only landlords can update applications.'}, status=status.HTTP_403_FORBIDDEN)
 
-        application = get_object_or_404(Application, id=kwargs['id'])
+        application = get_object_or_404(Application.objects.select_for_update(), id=kwargs['id'])
         if not IsApplicationPropertyOwner().has_object_permission(request, self, application):
             return Response({'detail': 'You do not own the property for this application.'}, status=status.HTTP_403_FORBIDDEN)
         if application.status != Application.STATUS_PENDING:
@@ -104,37 +111,38 @@ class ApplicationStatusUpdateView(APIView):
 
         new_status = serializer.validated_data['status']
         reason = serializer.validated_data.get('reason', '').strip()
-        with transaction.atomic():
-            application.status = new_status
-            application.accepted_at = date.today() if new_status == Application.STATUS_ACCEPTED else None
-            if new_status == Application.STATUS_REJECTED and reason:
-                application.rejection_reason = reason
-            application.save()
+        if new_status == Application.STATUS_ACCEPTED:
+            listing = Property.objects.select_for_update().get(pk=application.property_id)
+            if not listing.is_available or listing.verification_status != 'verified' or listing.agreements.filter(
+                status__in=[Agreement.STATUS_ACTIVE, Agreement.STATUS_PENDING_ADVANCE]
+            ).exists():
+                return Response({'detail': 'This listing is no longer available.'}, status=status.HTTP_409_CONFLICT)
+            if not application.tenant.is_active or not application.tenant.is_verified or not request.user.is_verified:
+                return Response({'detail': 'Both accounts must be verified and active.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            if new_status == Application.STATUS_ACCEPTED:
-                application.property.is_available = False
-                application.property.save()
-                from agreements.models import Agreement
-                from django.utils import timezone
-                from datetime import timedelta
-
-                agreed_rent = application.offered_rent_amount or application.property.rent_amount
-                advance_deadline = timezone.now() + timedelta(hours=24)
-
-                Agreement.objects.create(
-                    tenant=application.tenant,
-                    landlord=application.property.landlord,
-                    property=application.property,
-                    application=application,
-                    rent_amount=agreed_rent,
-                    advance_amount=agreed_rent,  # 1 month advance
-                    status=Agreement.STATUS_PENDING_ADVANCE,
-                    advance_payment_status=Agreement.ADVANCE_STATUS_PENDING,
-                    advance_payment_deadline=advance_deadline,
-                    landlord_acknowledged=True,
-                    start_date=date.today(),
-                    end_date=date.today() + relativedelta(years=1),
-                )
+            now = timezone.now()
+            start = timezone.localdate(now)
+            application.accepted_at = now
+            listing.is_available = False
+            listing.save(update_fields=['is_available', 'updated_at'])
+            agreed_rent = application.offered_rent_amount or listing.rent_amount
+            Agreement.objects.create(
+                tenant=application.tenant,
+                landlord=request.user,
+                property=listing,
+                application=application,
+                rent_amount=agreed_rent,
+                advance_amount=agreed_rent,
+                status=Agreement.STATUS_PENDING_ADVANCE,
+                advance_payment_deadline=now + timedelta(hours=24),
+                landlord_acknowledged=True,
+                start_date=start,
+                end_date=start + relativedelta(years=1),
+            )
+        else:
+            application.rejection_reason = reason
+        application.status = new_status
+        application.save()
 
         return Response(ApplicationDetailSerializer(application).data, status=status.HTTP_200_OK)
 
@@ -144,9 +152,10 @@ class ApplicationWithdrawView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
         """Withdraw a pending application submitted by the authenticated tenant."""
-        application = get_object_or_404(Application, id=kwargs['id'])
+        application = get_object_or_404(Application.objects.select_for_update(), id=kwargs['id'])
         if not IsApplicationTenant().has_object_permission(request, self, application):
             return Response({'detail': 'You do not have permission to withdraw this application.'}, status=status.HTTP_403_FORBIDDEN)
         if application.status != Application.STATUS_PENDING:

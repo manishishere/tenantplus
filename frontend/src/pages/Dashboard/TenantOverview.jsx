@@ -1,14 +1,14 @@
 import { useState, useEffect } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
 import api from '../../services/api';
-import { 
-  Building2, 
-  Download, 
-  CreditCard, 
-  Calendar, 
-  ArrowRight, 
-  AlertCircle, 
-  CheckCircle2, 
+import {
+  Building2,
+  Download,
+  CreditCard,
+  Calendar,
+  ArrowRight,
+  AlertCircle,
+  CheckCircle2,
   ShieldCheck,
   Zap,
   MapPin,
@@ -190,7 +190,7 @@ export default function TenantOverview() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-    } catch (err) {
+    } catch {
       alert('Failed to download legal lease PDF. Please try again.');
     }
   };
@@ -208,7 +208,7 @@ export default function TenantOverview() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-    } catch (err) {
+    } catch {
       alert('Failed to download receipt. Please try again.');
     }
   };

@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from django.utils import timezone
 
 from django.db import models
 from simple_history.models import HistoricalRecords
@@ -49,12 +49,7 @@ class MaintenanceRequest(models.Model):
         return f"{self.ticket_no} — {self.title[:20]} ({self.status})"
 
     def generate_ticket_no(self):
-        today = date.today()
-        count = MaintenanceRequest.objects.filter(
-            created_at__year=today.year,
-            created_at__month=today.month,
-        ).count()
-        return f"MN-{today.strftime('%Y%m')}-{count + 1:04d}"
+        return f"MN-{timezone.localdate():%Y%m}-{self.id.hex[:10].upper()}"
 
     def save(self, *args, **kwargs):
         if not self.ticket_no:

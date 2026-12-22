@@ -64,18 +64,14 @@ class PropertyDetailSerializer(serializers.ModelSerializer):
 
     photos = PropertyPhotoSerializer(many=True, read_only=True)
     landlord_name = serializers.SerializerMethodField()
-    landlord_email = serializers.SerializerMethodField()
-    landlord_phone = serializers.SerializerMethodField()
+    landlord_email = serializers.ReadOnlyField(source='landlord.email')
+    landlord_phone = serializers.ReadOnlyField(source='landlord.phone')
     landlord_is_verified = serializers.SerializerMethodField()
     photo_count = serializers.SerializerMethodField()
 
-    # Admin/Landlord restricted document URLs
-    lalpurja_doc_url = serializers.SerializerMethodField()
-    electricity_bill_url = serializers.SerializerMethodField()
-
     # Privacy-controlled address fields
-    display_address = serializers.SerializerMethodField()
-    address_is_full = serializers.SerializerMethodField()
+    display_address = serializers.ReadOnlyField(source="fuzzy_address")
+    address_is_full = serializers.BooleanField(read_only=True, default=False)
     fuzzy_address = serializers.ReadOnlyField()
 
     class Meta:
@@ -112,69 +108,29 @@ class PropertyDetailSerializer(serializers.ModelSerializer):
             'photo_count',
         )
 
-    def _can_see_full_address(self, obj):
-        """Return True if the requesting user is allowed to see the full address."""
-        request = self.context.get('request')
-        if not request or not request.user.is_authenticated:
-            return False
-        user = request.user
-        if user == obj.landlord or user.role == 'admin':
-            return True
-        # Reveal if tenant has accepted application or active agreement
-        has_accepted_app = obj.applications.filter(tenant=user, status='accepted').exists()
-        has_agreement = obj.agreements.filter(tenant=user).exists()
-        return has_accepted_app or has_agreement
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        user = getattr(self.context.get('request'), 'user', None)
+        authenticated = user and user.is_authenticated
+        if authenticated and (user == obj.landlord or user.role == 'admin'):
+            data.update(display_address=obj.full_address, address_is_full=True)
+            return data
 
-    def get_display_address(self, obj):
-        if self._can_see_full_address(obj):
-            return obj.full_address
-        return obj.fuzzy_address
-
-    def get_address_is_full(self, obj):
-        return self._can_see_full_address(obj)
-
-    def get_lalpurja_doc_url(self, obj):
-        request = self.context.get('request')
-        if request and request.user.is_authenticated:
-            if request.user == obj.landlord or request.user.role == 'admin':
-                return obj.lalpurja_doc_url
-        return None  # Hidden from tenants for privacy & security
-
-    def get_electricity_bill_url(self, obj):
-        request = self.context.get('request')
-        if request and request.user.is_authenticated:
-            if request.user == obj.landlord or request.user.role == 'admin':
-                return obj.electricity_bill_url
-        return None  # Hidden from tenants for privacy & security
+        # Strip the source fields as well as the formatted address.
+        for field in ('lalpurja_doc_url', 'electricity_bill_url', 'rejection_reason'):
+            data.pop(field, None)
+        active = authenticated and obj.agreements.filter(tenant=user, status='active').exists()
+        if active:
+            data.update(display_address=obj.full_address, address_is_full=True)
+        else:
+            data.pop('landmark', None)
+            if not (authenticated and obj.applications.filter(tenant=user, status__in=['pending', 'accepted']).exists()):
+                data['landlord_email'] = None
+                data['landlord_phone'] = None
+        return data
 
     def get_landlord_name(self, obj):
         return obj.landlord.full_name
-
-    def get_landlord_email(self, obj):
-        request = self.context.get('request')
-        if not request or not request.user.is_authenticated:
-            return "🔒 Contact Protected"
-        user = request.user
-        if user == obj.landlord or user.role == 'admin':
-            return obj.landlord.email
-        has_app = obj.applications.filter(tenant=user, status__in=['pending', 'accepted']).exists()
-        has_agreement = obj.agreements.filter(tenant=user).exists()
-        if has_app or has_agreement:
-            return obj.landlord.email
-        return "🔒 Contact Protected"
-
-    def get_landlord_phone(self, obj):
-        request = self.context.get('request')
-        if not request or not request.user.is_authenticated:
-            return "🔒 Protected (Apply to Reveal)"
-        user = request.user
-        if user == obj.landlord or user.role == 'admin':
-            return obj.landlord.phone or "+977 9801234567"
-        has_app = obj.applications.filter(tenant=user, status__in=['pending', 'accepted']).exists()
-        has_agreement = obj.agreements.filter(tenant=user).exists()
-        if has_app or has_agreement:
-            return obj.landlord.phone or "+977 9801234567"
-        return "🔒 Protected (Apply to Reveal)"
 
     def get_landlord_is_verified(self, obj):
         return obj.landlord.is_verified
@@ -196,9 +152,9 @@ class PropertyCreateUpdateSerializer(serializers.ModelSerializer):
     tole = serializers.CharField(required=False, allow_blank=True, default='')
     landmark = serializers.CharField(required=False, allow_blank=True, default='')
     address = serializers.CharField(required=False, allow_blank=True, default='')
-    lalpurja_doc_url = serializers.CharField(required=False, allow_null=True, allow_blank=True, default=None)
-    electricity_bill_url = serializers.CharField(required=False, allow_null=True, allow_blank=True, default=None)
-    verification_status = serializers.CharField(required=False, default='verified')
+    lalpurja_doc_url = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+    electricity_bill_url = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+    verification_status = serializers.CharField(read_only=True)
 
     class Meta:
         model = Property

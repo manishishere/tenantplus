@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.permissions import IsTenant
+from core.photos import photo_response
 
 from .models import MaintenanceImage, MaintenanceRequest
 from .pagination import MaintenancePagination
@@ -18,102 +19,70 @@ from .serializers import (
 )
 
 
-def _serializer_detail_error(serializer):
-    errors = serializer.errors
-    if isinstance(errors, dict):
-        for value in errors.values():
-            if isinstance(value, list) and value:
-                return str(value[0])
-            if value:
-                return str(value)
-    if isinstance(errors, list) and errors:
-        return str(errors[0])
-    return 'Invalid input.'
+def visible_tickets(user):
+    tickets = MaintenanceRequest.objects.select_related('property')
+    if user.role == 'tenant':
+        return tickets.filter(tenant=user)
+    if user.role == 'landlord':
+        return tickets.filter(property__landlord=user)
+    if user.role == 'admin':
+        return tickets
+    return tickets.none()
 
 
 class MaintenanceListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, *args, **kwargs):
-        if request.user.role == 'tenant':
-            queryset = MaintenanceRequest.objects.filter(tenant=request.user)
-        elif request.user.role == 'landlord':
-            queryset = MaintenanceRequest.objects.filter(property__landlord=request.user)
-        elif request.user.role == 'admin':
-            queryset = MaintenanceRequest.objects.all()
-        else:
-            queryset = MaintenanceRequest.objects.none()
-
+    def get(self, request):
+        tickets = visible_tickets(request.user)
         status_filter = request.query_params.get('status')
         if status_filter:
-            queryset = queryset.filter(status=status_filter)
-
+            tickets = tickets.filter(status=status_filter)
         paginator = MaintenancePagination()
-        page = paginator.paginate_queryset(queryset, request, view=self)
-        if page is not None:
-            serializer = MaintenanceRequestListSerializer(page, many=True)
-            return paginator.get_paginated_response(serializer.data)
+        page = paginator.paginate_queryset(tickets, request, view=self)
+        return paginator.get_paginated_response(MaintenanceRequestListSerializer(page, many=True).data)
 
-        serializer = MaintenanceRequestListSerializer(queryset, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
-
-    def post(self, request, *args, **kwargs):
+    def post(self, request):
         if not IsTenant().has_permission(request, self):
             return Response({'detail': 'Only tenants can log maintenance requests.'}, status=status.HTTP_403_FORBIDDEN)
 
         serializer = MaintenanceRequestCreateSerializer(data=request.data, context={'request': request})
-        if not serializer.is_valid():
-            return Response({'detail': _serializer_detail_error(serializer)}, status=status.HTTP_400_BAD_REQUEST)
-
-        uploaded_files = request.FILES.getlist('images') + request.FILES.getlist('images[]')
-        with transaction.atomic():
-            maintenance_request = serializer.save(tenant=request.user)
-            for uploaded_file in uploaded_files:
-                MaintenanceImage.objects.create(request=maintenance_request, image=uploaded_file)
-
-        return Response(MaintenanceRequestDetailSerializer(maintenance_request).data, status=status.HTTP_201_CREATED)
+        serializer.is_valid(raise_exception=True)
+        ticket = serializer.save(tenant=request.user)
+        return Response(MaintenanceRequestDetailSerializer(ticket).data, status=status.HTTP_201_CREATED)
 
 
 class MaintenanceDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, *args, **kwargs):
-        maintenance_request = get_object_or_404(MaintenanceRequest, id=kwargs['id'])
-        if request.user != maintenance_request.tenant and request.user != maintenance_request.property.landlord:
-            return Response({'detail': 'You do not have permission to view this maintenance ticket.'}, status=status.HTTP_403_FORBIDDEN)
-        serializer = MaintenanceRequestDetailSerializer(maintenance_request)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+    def get(self, request, id):
+        ticket = get_object_or_404(visible_tickets(request.user), pk=id)
+        return Response(MaintenanceRequestDetailSerializer(ticket).data)
 
-    def patch(self, request, *args, **kwargs):
-        maintenance_request = get_object_or_404(MaintenanceRequest, id=kwargs['id'])
-        if request.user != maintenance_request.tenant and request.user != maintenance_request.property.landlord:
-            return Response({'detail': 'You do not have permission to view this maintenance ticket.'}, status=status.HTTP_403_FORBIDDEN)
-
-        if request.user == maintenance_request.property.landlord:
+    @transaction.atomic
+    def patch(self, request, id):
+        ticket = get_object_or_404(visible_tickets(request.user).select_for_update(), pk=id)
+        if request.user == ticket.property.landlord:
             serializer = MaintenanceStatusUpdateSerializer(data=request.data)
-            if not serializer.is_valid():
-                return Response({'detail': _serializer_detail_error(serializer)}, status=status.HTTP_400_BAD_REQUEST)
-            validated_data = serializer.validated_data
-            if 'status' in validated_data:
-                maintenance_request.status = validated_data['status']
-            if 'priority' in validated_data:
-                maintenance_request.priority = validated_data['priority']
-            maintenance_request.save()
-            return Response(MaintenanceRequestDetailSerializer(maintenance_request).data, status=status.HTTP_200_OK)
+        elif request.user == ticket.tenant:
+            if ticket.status != MaintenanceRequest.STATUS_PENDING:
+                return Response({'detail': 'A ticket under review or closed can no longer be edited.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            serializer = MaintenanceRequestUpdateSerializer(data=request.data)
+        else:
+            return Response({'detail': 'Only the tenant or the property owner can update a ticket.'},
+                            status=status.HTTP_403_FORBIDDEN)
 
-        if maintenance_request.status != MaintenanceRequest.STATUS_PENDING:
-            return Response({'detail': 'Cannot modify a request that is already under review or resolved.'}, status=status.HTTP_400_BAD_REQUEST)
+        serializer.is_valid(raise_exception=True)
+        for key, value in serializer.validated_data.items():
+            setattr(ticket, key, value)
+        ticket.save()
+        return Response(MaintenanceRequestDetailSerializer(ticket).data)
 
-        serializer = MaintenanceRequestUpdateSerializer(instance=maintenance_request, data=request.data, partial=True)
-        if not serializer.is_valid():
-            return Response({'detail': _serializer_detail_error(serializer)}, status=status.HTTP_400_BAD_REQUEST)
 
-        validated_data = serializer.validated_data
-        if 'title' in validated_data:
-            maintenance_request.title = validated_data['title']
-        if 'description' in validated_data:
-            maintenance_request.description = validated_data['description']
-        if 'priority' in validated_data:
-            maintenance_request.priority = validated_data['priority']
-        maintenance_request.save()
-        return Response(MaintenanceRequestDetailSerializer(maintenance_request).data, status=status.HTTP_200_OK)
+class MaintenanceImageView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, id):
+        photo = get_object_or_404(MaintenanceImage, pk=id, request__in=visible_tickets(request.user))
+        return photo_response(photo.image)

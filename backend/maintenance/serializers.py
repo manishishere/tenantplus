@@ -1,4 +1,9 @@
+from django.db import transaction
+from django.urls import reverse
+from django.utils import timezone
 from rest_framework import serializers
+
+from core.photos import PhotoField
 
 from agreements.models import Agreement
 from properties.models import Property
@@ -20,15 +25,7 @@ class MaintenanceImageSerializer(serializers.ModelSerializer):
         fields = ('id', 'image', 'uploaded_at')
 
     def get_image(self, obj):
-        if not obj.image:
-            return None
-        url = obj.image.url
-        if not url.startswith('/media/'):
-            url = f"/media/{url.lstrip('/')}"
-        request = self.context.get('request')
-        if request:
-            return request.build_absolute_uri(url)
-        return f"http://localhost:8000{url}"
+        return reverse('maintenance-image', args=[obj.pk]) if obj.image else None
 
 
 class MaintenanceRequestListSerializer(serializers.ModelSerializer):
@@ -61,19 +58,17 @@ class MaintenanceRequestDetailSerializer(serializers.ModelSerializer):
         )
 
     def get_history_trail(self, obj):
-        trail = []
-        try:
-            for h in obj.history.all().order_by('history_date'):
-                trail.append({
-                    'status': h.status,
-                    'priority': h.priority,
-                    'changed_by': h.history_user.full_name if (h.history_user and hasattr(h.history_user, 'full_name')) else 'System',
-                    'timestamp': h.history_date.isoformat(),
-                    'change_type': h.history_type,
-                })
-        except Exception:
-            pass
-        return trail
+        return [
+            {
+                'status': entry.status,
+                'priority': entry.priority,
+                'changed_by': (entry.history_user.full_name or entry.history_user.role.title())
+                if entry.history_user else 'System',
+                'timestamp': entry.history_date.isoformat(),
+                'change_type': entry.history_type,
+            }
+            for entry in obj.history.select_related('history_user').order_by('history_date')
+        ]
 
 
 class MaintenanceRequestCreateSerializer(serializers.ModelSerializer):
@@ -84,6 +79,23 @@ class MaintenanceRequestCreateSerializer(serializers.ModelSerializer):
         model = MaintenanceRequest
         fields = ('property', 'title', 'description', 'priority')
 
+    def validate(self, attrs):
+        files = self.context['request'].FILES
+        uploads = files.getlist('images') + files.getlist('images[]')
+        if len(uploads) > 5:
+            raise serializers.ValidationError('Attach up to five photos per ticket.')
+        field = PhotoField()
+        attrs['images'] = [field.run_validation(upload) for upload in uploads]
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        photos = validated_data.pop('images')
+        ticket = super().create(validated_data)
+        for photo in photos:
+            MaintenanceImage.objects.create(request=ticket, image=photo)
+        return ticket
+
     def validate_property(self, value):
         request = self.context.get('request')
         user = getattr(request, 'user', None)
@@ -91,6 +103,7 @@ class MaintenanceRequestCreateSerializer(serializers.ModelSerializer):
             tenant=user,
             property=value,
             status=Agreement.STATUS_ACTIVE,
+            start_date__lte=timezone.localdate(), end_date__gte=timezone.localdate(),
         ).exists():
             raise serializers.ValidationError(
                 'You can only file maintenance requests for properties you currently rent under an active lease agreement.'

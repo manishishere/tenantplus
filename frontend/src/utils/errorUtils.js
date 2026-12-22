@@ -12,7 +12,7 @@ export function parseApiError(error, fallbackMsg = 'An unexpected error occurred
   if (!data) {
     if (error.message && typeof error.message === 'string') {
       if (error.message === 'Network Error' || error.code === 'ECONNABORTED') {
-        return 'Server is starting up... Please click Register again in a few seconds.';
+        return 'Unable to reach the server. Check your connection and try again.';
       }
       return error.message;
     }
@@ -20,6 +20,7 @@ export function parseApiError(error, fallbackMsg = 'An unexpected error occurred
   }
 
   if (typeof data === 'string') {
+    if (data.trim().startsWith('<')) return fallbackMsg;
     if (data.includes('token') || data.includes('Token')) return 'Your session has expired. Please sign in again.';
     return data;
   }

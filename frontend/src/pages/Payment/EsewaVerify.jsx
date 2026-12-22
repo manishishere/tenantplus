@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
-import { CheckCircle2, XCircle, Loader2, ArrowLeft, Download, ShieldCheck, FileText } from 'lucide-react';
+import { CheckCircle2, XCircle, Loader2, ArrowLeft, Download, ShieldCheck } from 'lucide-react';
 
 export default function EsewaVerify() {
   const [searchParams] = useSearchParams();
@@ -24,7 +24,7 @@ export default function EsewaVerify() {
   const verifyPayment = async (dataPayload) => {
     try {
       // call backend to verify eSewa signature and transaction details
-      const response = await api.get(`/rent-payments/esewa/verify/?data=${dataPayload}`);
+      const response = await api.post('/rent-payments/esewa/verify/', { data: dataPayload.replaceAll(' ', '+') });
       setPaymentDetails(response.data);
       setStatus('success');
     } catch (err) {
@@ -49,7 +49,7 @@ export default function EsewaVerify() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-    } catch (err) {
+    } catch {
       alert('Failed to download payment receipt PDF. Please try again.');
     } finally {
       setDownloading(false);

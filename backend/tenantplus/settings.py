@@ -14,6 +14,9 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.utils import get_random_secret_key
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -22,17 +25,22 @@ env = environ.Env()
 environ.Env.read_env(BASE_DIR.parent / '.env')
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
-
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = env('SECRET_KEY', default='django-insecure-_7z4csn(xfi#s$vigymm3a9svgi4pv=k9shr6lsibuqu2!1uct')
-
-# SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DEBUG', default=True)
+SECRET_KEY = env('SECRET_KEY', default='')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured('Set SECRET_KEY before running with DEBUG=False.')
+    # Keep local sessions valid across restarts without shipping a shared key.
+    key_path = BASE_DIR.parent / '.local-secret'
+    try:
+        key_path.touch(mode=0o600, exist_ok=False)
+        key_path.write_text(get_random_secret_key())
+    except FileExistsError:
+        pass
+    SECRET_KEY = key_path.read_text().strip()
 
-ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['*'])
-APPEND_SLASH = False
+ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1', '[::1]'])
+TEST_RUNNER = 'core.runner.BackendTestRunner'
 
 
 # Application definition
@@ -100,22 +108,17 @@ WSGI_APPLICATION = 'tenantplus.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-try:
-    import dj_database_url
-    DATABASES = {
-        'default': dj_database_url.config(
-            default=env('DATABASE_URL', default=f'sqlite:///{BASE_DIR / "db.sqlite3"}'),
-            conn_max_age=600,
-            conn_health_checks=True,
-        )
-    }
-except ImportError:
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        }
-    }
+DATABASE_URL = env('DATABASE_URL', default='')
+if not DATABASE_URL and not DEBUG:
+    raise ImproperlyConfigured('Set DATABASE_URL to a persistent production database.')
+
+DATABASES = {
+    'default': dj_database_url.config(
+        default=DATABASE_URL or f'sqlite:///{BASE_DIR / "db.sqlite3"}',
+        conn_max_age=600,
+        conn_health_checks=True,
+    )
+}
 
 
 # Password validation
@@ -142,7 +145,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = env('TIME_ZONE', default='Asia/Kathmandu')
 
 USE_I18N = True
 
@@ -163,7 +166,7 @@ AUTH_USER_MODEL = 'accounts.User'
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'accounts.authentication.VerifiedJWTAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -178,46 +181,34 @@ REST_FRAMEWORK = {
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'CHECK_REVOKE_TOKEN': True,
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
 
-EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='resouk81@gmail.com')
-EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='jefmmxkotupkbdog')
+EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
+EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
 EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
 EMAIL_PORT = env.int('EMAIL_PORT', default=587)
 EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
 EMAIL_USE_SSL = env.bool('EMAIL_USE_SSL', default=False)
 EMAIL_TIMEOUT = env.int('EMAIL_TIMEOUT', default=10)
-EMAIL_BACKEND = env('EMAIL_BACKEND', default='django.core.mail.backends.smtp.EmailBackend')
-DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default=EMAIL_HOST_USER)
-FRONTEND_URL = env('FRONTEND_URL', default='http://localhost:3000')
+EMAIL_BACKEND = env(
+    'EMAIL_BACKEND',
+    default='django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend',
+)
+DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default=EMAIL_HOST_USER or 'TenantPlus <noreply@example.test>')
+FRONTEND_URL = env('FRONTEND_URL', default='http://localhost:5173').rstrip('/')
 ESEWA_MERCHANT_ID = env('ESEWA_MERCHANT_ID', default='EPAYTEST')
-ESEWA_SECRET_KEY = env('ESEWA_SECRET_KEY', default='8gBm/:&EnhH.1/q')
+ESEWA_SECRET_KEY = env('ESEWA_SECRET_KEY', default='')
 ESEWA_PAYMENT_URL = env('ESEWA_PAYMENT_URL', default='https://rc-epay.esewa.com.np/api/epay/main/v2/form')
-ESEWA_VERIFY_URL = env('ESEWA_VERIFY_URL', default='https://rc-epay.esewa.com.np/api/epay/transaction/status/')
+ESEWA_VERIFY_URL = env('ESEWA_VERIFY_URL', default='https://rc.esewa.com.np/api/epay/transaction/status/')
 
-# Allow browser-based clients to send credentials for the refresh cookie.
-CORS_ALLOWED_ORIGINS = env.list('CORS_ALLOWED_ORIGINS', default=[
-    'http://localhost:3000',
-    'http://localhost:5173',
-    'https://tenantplus.vercel.app',
-])
-CORS_ALLOWED_ORIGIN_REGEXES = [
-    r"^https://.*\.vercel\.app$",
-    r"^https://.*\.onrender\.com$",
-    r"^http://localhost:\d+$",
-    r"^http://127\.0\.0\.1:\d+$",
-]
+# Only explicitly trusted frontends may make credentialed requests.
+CORS_ALLOWED_ORIGINS = env.list('CORS_ALLOWED_ORIGINS', default=[FRONTEND_URL])
 CORS_ALLOW_CREDENTIALS = True
-
-CSRF_TRUSTED_ORIGINS = env.list('CSRF_TRUSTED_ORIGINS', default=[
-    'http://localhost:3000',
-    'http://localhost:5173',
-    'https://*.vercel.app',
-    'https://*.onrender.com',
-])
+CSRF_TRUSTED_ORIGINS = env.list('CSRF_TRUSTED_ORIGINS', default=CORS_ALLOWED_ORIGINS)
 
 # Use secure cookies in production and non-secure cookies in local development.
 COOKIE_SECURE = not DEBUG
@@ -225,6 +216,9 @@ SESSION_COOKIE_SECURE = COOKIE_SECURE
 CSRF_COOKIE_SECURE = COOKIE_SECURE
 SESSION_COOKIE_SAMESITE = 'None' if COOKIE_SECURE else 'Lax'
 CSRF_COOKIE_SAMESITE = 'None' if COOKIE_SECURE else 'Lax'
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=not DEBUG)
+SECURE_HSTS_SECONDS = env.int('SECURE_HSTS_SECONDS', default=3600 if not DEBUG else 0)
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

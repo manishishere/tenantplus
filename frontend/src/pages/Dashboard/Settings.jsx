@@ -1,11 +1,9 @@
 import { useState, useEffect } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth } from '../../context/useAuth';
+import AccountSettings from './AccountSettings';
 import api from '../../services/api';
 import { parseApiError } from '../../utils/errorUtils';
-import { 
-  User as UserIcon, Mail, Phone, Lock, ShieldCheck, 
-  Upload, CheckCircle, AlertCircle, FileText, Camera, Building2, MapPin, Copy
-} from 'lucide-react';
+import { ShieldCheck, CheckCircle, AlertCircle, Camera, MapPin, Copy } from 'lucide-react';
 
 const NEPAL_ADMIN_DIVISIONS = {
   'Bagmati Province': {
@@ -73,30 +71,21 @@ const NEPAL_ADMIN_DIVISIONS = {
 
 const WARDS_LIST = Array.from({ length: 35 }, (_, i) => `Ward No. ${i + 1}`);
 
+// Restore the address format saved by the original cascading address picker.
+function restoreAddress(address, setters) {
+  if (!address) return;
+  const [country, province, district, town, ward, ...street] = address.split(', ');
+  if (!ward) {
+    setters[5](address);
+    return;
+  }
+  const parts = [country, province, district.replace(/ District$/, ''), town, ward, street.join(', ').replace(/^Tole\/Street: /, '')];
+  parts.forEach((part, index) => setters[index](part));
+}
+
 export default function Settings() {
-  const { user, checkAuth, fetchUserProfile } = useAuth();
+  const { user, checkAuth } = useAuth();
 
-  // Profile Edit State
-  const [fullName, setFullName] = useState(user?.full_name || '');
-  const [phone, setPhone] = useState(user?.phone || '');
-  const [profileMsg, setProfileMsg] = useState({ type: '', text: '' });
-  const [profileLoading, setProfileLoading] = useState(false);
-
-  // Email Change State
-  const [newEmail, setNewEmail] = useState('');
-  const [emailOtp, setEmailOtp] = useState('');
-  const [emailStep, setEmailStep] = useState('input');
-  const [emailMsg, setEmailMsg] = useState({ type: '', text: '' });
-  const [emailLoading, setEmailLoading] = useState(false);
-
-  // Password Change State
-  const [oldPassword, setOldPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [securityMsg, setSecurityMsg] = useState({ type: '', text: '' });
-  const [securityLoading, setSecurityLoading] = useState(false);
-
-  // COMPREHENSIVE NEPAL KYC FORM STATE
   const [gender, setGender] = useState('male');
   const [fatherName, setFatherName] = useState('');
   const [motherName, setMotherName] = useState('');
@@ -155,6 +144,12 @@ export default function Settings() {
         if (latest.status === 'rejected') {
           setIsEditingKyc(true);
         }
+        setGender(latest.gender || 'other');
+        setEmergencyContactName(latest.emergency_contact_name || '');
+        setEmergencyContactPhone(latest.emergency_contact_phone || '');
+        restoreAddress(latest.permanent_address, [setPermCountry, setPermProvince, setPermDistrict, setPermMunicipality, setPermWard, setPermStreet]);
+        restoreAddress(latest.temporary_address, [setTempCountry, setTempProvince, setTempDistrict, setTempMunicipality, setTempWard, setTempStreet]);
+        setSameAsPermanent(Boolean(latest.permanent_address) && latest.permanent_address === latest.temporary_address);
         if (latest.father_name) setFatherName(latest.father_name);
         if (latest.mother_name) setMotherName(latest.mother_name);
         if (latest.doc_number) setDocNumber(latest.doc_number);
@@ -300,20 +295,19 @@ export default function Settings() {
         temporary_address: tempFormatted,
         emergency_contact_name: emergencyContactName.trim(),
         emergency_contact_phone: emergencyContactPhone.trim(),
-        user_photo: userPhotoData || `/media/documents/selfie-${Date.now()}.jpg`,
+        user_photo: userPhotoData,
         doc_type: docType,
         doc_number: docNumber.trim(),
-        doc_url: frontData || `/media/documents/id-front-${Date.now()}.jpg`,
-        back_doc_url: docType === 'citizenship' ? (backData || `/media/documents/id-back-${Date.now()}.jpg`) : null,
-        house_doc_url: `/media/documents/kyc-verified-${Date.now()}.pdf`,
-        electricity_bill_url: `/media/documents/kyc-utility-${Date.now()}.pdf`
+        doc_url: frontData,
+        back_doc_url: docType === 'citizenship' ? backData : null
       });
 
-      setDocMsg({ type: 'success', text: 'Comprehensive KYC Verification documents submitted successfully! Admin will review your profile.' });
+      setDocMsg({ type: 'success', text: 'Documents submitted for review.' });
       setKycSubmitted(true);
       setIsEditingKyc(false);
-      if (checkAuth) await checkAuth();
-      if (fetchUserProfile) await fetchUserProfile();
+      setExistingDocStatus('pending');
+      setRejectionReason(null);
+      await checkAuth();
     } catch (err) {
       setDocMsg({ type: 'error', text: parseApiError(err, 'Failed to submit KYC documents.') });
     } finally {
@@ -326,21 +320,21 @@ export default function Settings() {
       
       {/* Header Banner */}
       <div className="glass-panel" style={{ padding: '2rem' }}>
-        <h1 style={{ margin: 0, fontSize: '1.8rem', fontWeight: 800 }}>Account & KYC Settings</h1>
+        <h1 style={{ margin: 0, fontSize: '1.8rem', fontWeight: 800 }}>Account settings</h1>
         <p style={{ color: 'var(--text-muted)', marginTop: '0.35rem', margin: 0 }}>
-          Manage your personal profile, email, security credentials, and Nepalese KYC verification documents.
+          Manage your contact details, sign-in options and identity verification.
         </p>
       </div>
 
-      {/* COMPREHENSIVE NEPAL KYC VERIFICATION FORM */}
+      <AccountSettings />
       <div className="glass-panel" style={{ padding: '2rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
             <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-              <ShieldCheck size={22} color="#2563eb" /> Nepalese Statutory KYC Identity & Residence Verification
+              <ShieldCheck size={22} color="#2563eb" /> Identity verification (KYC)
             </h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem', margin: '0.35rem 0 0 0' }}>
-              Compliant with <em>House Rent Act 2075 of Nepal</em>. All document uploads are encrypted & audited by Platform Admin.
+              An administrator reviews submissions. Use fictional documents for a demo.
             </p>
           </div>
 
@@ -348,9 +342,9 @@ export default function Settings() {
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', background: 'rgba(16,185,129,0.15)', color: '#10b981', padding: '0.45rem 1rem', borderRadius: '2rem', fontSize: '0.85rem', fontWeight: 700, border: '1px solid rgba(16,185,129,0.3)' }}>
               <CheckCircle size={15} /> Verified Account
             </span>
-          ) : kycSubmitted ? (
+          ) : kycSubmitted && existingDocStatus !== 'rejected' ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', background: 'rgba(245,158,11,0.15)', color: '#d97706', padding: '0.45rem 1rem', borderRadius: '2rem', fontSize: '0.85rem', fontWeight: 700, border: '1px solid rgba(245,158,11,0.3)' }}>
-              <CheckCircle size={15} /> Submitted (Pending Admin Audit)
+              <CheckCircle size={15} /> Pending review
             </span>
           ) : (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', background: '#b91c1c', color: '#ffffff', padding: '0.45rem 1rem', borderRadius: '2rem', fontSize: '0.85rem', fontWeight: 800 }}>
@@ -363,9 +357,9 @@ export default function Settings() {
           <div style={{ padding: '1.25rem', background: 'rgba(16, 185, 129, 0.1)', color: '#10b981', borderRadius: '0.75rem', fontSize: '0.9rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.85rem', border: '1px solid rgba(16, 185, 129, 0.25)' }}>
             <ShieldCheck size={28} style={{ flexShrink: 0 }} />
             <div>
-              <div style={{ fontWeight: 800, fontSize: '1rem' }}>Account Officially Verified</div>
+              <div style={{ fontWeight: 800, fontSize: '1rem' }}>Identity verified</div>
               <div style={{ fontSize: '0.85rem', opacity: 0.9, fontWeight: 400, marginTop: '0.2rem' }}>
-                Your government identity documents, profile photograph, and citizenship credentials have been verified and approved by TenantPlus Administration.
+                Your account is verified. Contact an administrator to update your name or phone.
               </div>
             </div>
           </div>
@@ -402,7 +396,7 @@ export default function Settings() {
                   </div>
                 )}
                 <p style={{ margin: '0.5rem 0 0 0', fontSize: '0.85rem', opacity: 0.9 }}>
-                  Please review the rejection details above, correct any errors in your personal details or re-upload clear photos, and click <strong>"Save & Re-submit Statutory KYC Profile"</strong> below.
+                  Please review the rejection details above, correct any errors in your personal details or re-upload clear photos, and click <strong>"Resubmit documents"</strong> below.
                 </p>
               </div>
             )}
@@ -425,10 +419,10 @@ export default function Settings() {
                   <CheckCircle size={22} style={{ flexShrink: 0 }} />
                   <div>
                     <strong style={{ fontSize: '0.95rem', display: 'block', color: 'var(--text-main)' }}>
-                      Statutory KYC Profile Submitted & Pending Verification
+                      Documents submitted
                     </strong>
                     <span style={{ fontSize: '0.825rem', color: 'var(--text-muted)' }}>
-                      Your identity documents have been logged. Platform Admin is auditing your profile under House Rent Act 2075.
+                      You can update your information while your documents are being reviewed.
                     </span>
                   </div>
                 </div>
@@ -472,6 +466,7 @@ export default function Settings() {
               </div>
             )}
 
+            <fieldset disabled={docLoading || (kycSubmitted && !isEditingKyc)} className="kyc-fields">
             {/* SECTION 1: PERSONAL DETAILS */}
             <div style={{ background: 'var(--bg-input)', padding: '1.25rem', borderRadius: '0.75rem', border: '1px solid var(--border-color)' }}>
               <h3 style={{ fontSize: '1rem', fontWeight: 700, margin: '0 0 1rem 0', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)' }}>
@@ -832,6 +827,7 @@ export default function Settings() {
               </div>
             </div>
 
+            </fieldset>
             {/* Submit Button */}
             <button
               type="submit"
@@ -855,10 +851,10 @@ export default function Settings() {
               {docLoading 
                 ? 'Submitting Verification Records...' 
                 : kycSubmitted && !isEditingKyc 
-                  ? '✓ Statutory KYC Profile Submitted (Click Edit to Update)' 
+                  ? 'Submitted for review'
                   : kycSubmitted && isEditingKyc
-                    ? '💾 Save & Re-submit Statutory KYC Profile ↗'
-                    : 'Submit Complete Statutory KYC Profile ↗'}
+                    ? 'Resubmit documents'
+                    : 'Submit documents'}
             </button>
 
           </form>

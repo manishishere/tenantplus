@@ -13,6 +13,10 @@ def generate_esewa_transaction_uuid():
 class RentPayment(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     agreement = models.ForeignKey('agreements.Agreement', on_delete=models.CASCADE, related_name='rent_payments')
+    bill = models.OneToOneField(
+        'utilities.UtilityBill', related_name='rent_payment', on_delete=models.RESTRICT,
+        null=True, blank=True,
+    )
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     payment_month = models.DateField()
     paid_at = models.DateTimeField(null=True, blank=True, default=None)
@@ -33,12 +37,8 @@ class RentPayment(models.Model):
         return f"{self.agreement.tenant.email} — {self.payment_month.strftime('%B %Y')} — Receipt: {self.receipt_no or 'Pending'}"
 
     def generate_receipt_no(self):
-        count = RentPayment.objects.filter(
-            payment_month__year=self.payment_month.year,
-            payment_month__month=self.payment_month.month,
-            paid_at__isnull=False,
-        ).count()
-        return f"TP-{self.payment_month.strftime('%Y%m')}-{count + 1:04d}"
+        # Counting other receipts can reuse a number after a deletion or simultaneous payments.
+        return f"TP-{self.payment_month:%Y%m}-{self.id.hex[:16].upper()}"
 
     def calculate_late_fee(self):
         from datetime import timedelta
@@ -69,12 +69,14 @@ class EsewaPaymentLog(models.Model):
     STATUS_COMPLETE = 'COMPLETE'
     STATUS_FAILED = 'FAILED'
     STATUS_TAMPERED = 'TAMPERED'
+    STATUS_REVIEW = 'REVIEW'
 
     STATUS_CHOICES = (
         (STATUS_PENDING, 'Pending'),
         (STATUS_COMPLETE, 'Complete'),
         (STATUS_FAILED, 'Failed'),
         (STATUS_TAMPERED, 'Tampered'),
+        (STATUS_REVIEW, 'Needs reconciliation'),
     )
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -86,6 +88,8 @@ class EsewaPaymentLog(models.Model):
         blank=True,
     )
     transaction_uuid = models.CharField(max_length=100, unique=True, default=generate_esewa_transaction_uuid)
+    expected_total = models.DecimalField(max_digits=11, decimal_places=2, null=True, blank=True)
+    is_advance = models.BooleanField(default=False)
     transaction_code = models.CharField(max_length=100, blank=True, null=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING)
     raw_response = models.JSONField(blank=True, null=True)
@@ -96,19 +100,4 @@ class EsewaPaymentLog(models.Model):
         ordering = ['-created_at']
 
     def __str__(self):
-        return (
-            f"{self.payment.agreement.tenant.email} — "
-            f"{self.transaction_uuid} — "
-            f"{self.status}"
-        )
-
-    def save(self, *args, **kwargs):
-        previous_status = None
-        if self.pk:
-            previous_status = EsewaPaymentLog.objects.filter(pk=self.pk).values_list('status', flat=True).first()
-
-        super().save(*args, **kwargs)
-
-        if self.status == self.STATUS_COMPLETE and previous_status != self.STATUS_COMPLETE and self.payment_id:
-            if not self.payment.esewa_verified:
-                RentPayment.objects.filter(pk=self.payment_id).update(esewa_verified=True)
+        return f"{self.transaction_uuid} — {self.status}"

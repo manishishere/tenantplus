@@ -82,3 +82,44 @@ class InspectionUpdateSerializer(serializers.Serializer):
         if not attrs:
             raise serializers.ValidationError('At least one field must be provided.')
         return attrs
+
+
+class ChecklistItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=1, max_value=5)
+    status = serializers.ChoiceField(choices=MoveOutInspection.STRUCTURAL_CHOICES)
+    notes = serializers.CharField(max_length=1000, allow_blank=True)
+    isContested = serializers.BooleanField()
+    photoUrl = serializers.CharField(max_length=1_400_000, allow_null=True)
+
+    def validate_photoUrl(self, value):
+        import base64
+        import binascii
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        if value is None:
+            return None
+        header, _, encoded = value.partition(',')
+        if header not in ('data:image/png;base64', 'data:image/jpeg;base64', 'data:image/webp;base64'):
+            raise serializers.ValidationError('Choose a JPEG, PNG or WebP photo.')
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise serializers.ValidationError('Invalid photo.')
+        if len(content) > 1024 * 1024:
+            raise serializers.ValidationError('Photos must be at most 1 MB.')
+        serializers.ImageField().run_validation(SimpleUploadedFile('photo.jpg', content))
+        return value
+
+    def validate(self, attrs):
+        if attrs['status'] == 'damaged' and not attrs['photoUrl']:
+            raise serializers.ValidationError('Attach a photo to each damaged item.')
+        return attrs
+
+
+class ChecklistSerializer(serializers.Serializer):
+    items = ChecklistItemSerializer(many=True, min_length=5, max_length=5)
+
+    def validate_items(self, items):
+        if len({item['id'] for item in items}) != 5:
+            raise serializers.ValidationError('Each inspection item must appear once.')
+        return items
