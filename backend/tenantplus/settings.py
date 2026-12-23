@@ -227,6 +227,19 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 APPEND_SLASH = True
 
+# Send errors (with tracebacks) to stdout so they appear in the host's logs.
+# Without this, DEBUG=False routes request errors only to mail_admins.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {'plain': {'format': '[{levelname}] {name}: {message}', 'style': '{'}},
+    'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'plain'}},
+    'root': {'handlers': ['console'], 'level': env('LOG_LEVEL', default='INFO')},
+    'loggers': {
+        'django': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+    },
+}
+
 Q_CLUSTER_SYNC = env.bool('Q_CLUSTER_SYNC', default=DEBUG or not env.bool('Q_CLUSTER_WORKER_RUNNING', default=False))
 
 Q_CLUSTER = {
