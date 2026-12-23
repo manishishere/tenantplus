@@ -58,7 +58,7 @@ def _send_verification_otp_email(user, otp, new_email=None):
             [new_email or user.email],
         ) == 1
     except Exception:
-        logger.error('Verification email delivery failed.')
+        logger.exception('Verification email delivery failed.')
         return False
 
 
@@ -295,7 +295,7 @@ class PasswordResetRequestView(APIView):
                     [user.email],
                 )
             except Exception:
-                logger.error('Password reset email delivery failed.')
+                logger.exception('Password reset email delivery failed.')
         return Response({'detail': 'If this email is registered, check your inbox for a reset token.'})
 
 
@@ -382,24 +382,39 @@ def admin_dashboard(request):
     from agreements.models import Agreement
     from rent_payments.models import RentPayment
     from disputes.models import Dispute
-    from django.db.models import Sum
+    from django.db.models import Count, Sum
 
-    total_users = User.objects.count()
-    tenants_count = User.objects.filter(role='tenant').count()
-    landlords_count = User.objects.filter(role='landlord').count()
-    verified_users_count = User.objects.filter(is_verified=True).count()
+    # One query per table instead of one per metric.
+    users = User.objects.aggregate(
+        total=Count('id'),
+        tenants=Count('id', filter=db_models.Q(role='tenant')),
+        landlords=Count('id', filter=db_models.Q(role='landlord')),
+        verified=Count('id', filter=db_models.Q(is_verified=True)),
+    )
+    total_users = users['total']
+    tenants_count = users['tenants']
+    landlords_count = users['landlords']
+    verified_users_count = users['verified']
     pending_kyc_count = UserDocument.objects.filter(status='pending').count()
 
-    total_properties = Property.objects.count()
-    available_properties = Property.objects.filter(is_available=True).count()
-    rented_properties = Property.objects.filter(is_available=False).count()
+    properties = Property.objects.aggregate(
+        total=Count('id'),
+        available=Count('id', filter=db_models.Q(is_available=True)),
+    )
+    total_properties = properties['total']
+    available_properties = properties['available']
+    rented_properties = total_properties - available_properties
 
-    total_agreements = Agreement.objects.count()
-    active_agreements = Agreement.objects.filter(status='active').count()
+    agreements = Agreement.objects.aggregate(
+        total=Count('id'),
+        active=Count('id', filter=db_models.Q(status='active')),
+    )
+    total_agreements = agreements['total']
+    active_agreements = agreements['active']
 
-    paid = RentPayment.objects.filter(paid_at__isnull=False)
-    total_rent_collected = paid.aggregate(total=Sum('amount'))['total'] or 0
-    total_payments_count = paid.count()
+    paid = RentPayment.objects.filter(paid_at__isnull=False).aggregate(total=Sum('amount'), count=Count('id'))
+    total_rent_collected = paid['total'] or 0
+    total_payments_count = paid['count']
 
     open_disputes_count = Dispute.objects.exclude(status='resolved').count()
 
@@ -429,7 +444,10 @@ def user_directory(request):
     role_filter = request.query_params.get('role')
     search_query = request.query_params.get('search', '').strip()
 
-    qs = User.objects.all().order_by('-created_at')
+    qs = User.objects.annotate(
+        doc_count=db_models.Count('documents', distinct=True),
+        pending_doc_count=db_models.Count('documents', filter=db_models.Q(documents__status='pending'), distinct=True),
+    ).order_by('-created_at')
 
     if role_filter in ['tenant', 'landlord', 'admin']:
         qs = qs.filter(role=role_filter)
@@ -443,8 +461,6 @@ def user_directory(request):
 
     users_data = []
     for u in qs:
-        doc_count = UserDocument.objects.filter(user=u).count()
-        pending_doc = UserDocument.objects.filter(user=u, status='pending').exists()
         users_data.append({
             'id': str(u.id),
             'full_name': u.full_name,
@@ -456,8 +472,8 @@ def user_directory(request):
             'is_active': u.is_active,
             'is_staff': u.is_staff,
             'created_at': u.created_at,
-            'doc_count': doc_count,
-            'has_pending_kyc': pending_doc,
+            'doc_count': u.doc_count,
+            'has_pending_kyc': u.pending_doc_count > 0,
         })
 
     return Response(users_data, status=status.HTTP_200_OK)

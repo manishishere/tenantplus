@@ -18,8 +18,10 @@ from django.contrib import admin
 from django.urls import include, path
 
 from accounts.views import ProfileView, admin_dashboard, user_directory, test_email_view
+from core.health import readiness
 
 urlpatterns = [
+    path('api/health/', readiness),
     path('admin/', admin.site.urls),
     path('admin/dashboard', admin_dashboard),
     path('api/test-email/', test_email_view),

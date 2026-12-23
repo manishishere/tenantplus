@@ -59,8 +59,8 @@ class Agreement(models.Model):
     tenant_acknowledged = models.BooleanField(default=False)
     landlord_acknowledged = models.BooleanField(default=False)
     signed_document_url = models.CharField(max_length=500, blank=True, null=True)
-    landlord_signature_url = models.CharField(max_length=500, blank=True, null=True)
-    tenant_signature_url = models.CharField(max_length=500, blank=True, null=True)
+    landlord_signature_url = models.TextField(blank=True, null=True)
+    tenant_signature_url = models.TextField(blank=True, null=True)
     
     # Witness 1 & Witness 2 Legal Verification Fields (Nepal House Rent Act 2075)
     witness1_name = models.CharField(max_length=150, blank=True, null=True)

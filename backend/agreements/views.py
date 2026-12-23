@@ -3,15 +3,16 @@ from decimal import Decimal
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Agreement
+from .services import expire_advance
 from .pagination import AgreementPagination
 from .serializers import (
-    AgreementAcknowledgeSerializer,
+    AgreementSigningSerializer,
     AgreementDetailSerializer,
     AgreementListSerializer,
     AgreementTerminateSerializer,
@@ -76,9 +77,10 @@ class AgreementAcknowledgeView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
         """Record acknowledgment or rejection from the current tenant or landlord."""
-        agreement = get_object_or_404(Agreement, id=kwargs['id'])
+        agreement = get_object_or_404(Agreement.objects.select_for_update(), id=kwargs['id'])
         if request.user != agreement.tenant and request.user != agreement.landlord:
             return Response({'detail': 'You do not have access to this agreement.'}, status=status.HTTP_403_FORBIDDEN)
 
@@ -104,6 +106,9 @@ class AgreementAcknowledgeView(APIView):
             agreement.tenant_acknowledged = False
             agreement.landlord_acknowledged = False
             agreement.signed_doc_status = 'rejected'
+            agreement.tenant_signature_url = None
+            agreement.landlord_signature_url = None
+            agreement.signed_document_url = None
             agreement.rejection_reason = reason or f"Rejected by {request.user.full_name or request.user.email}."
 
         agreement.save()
@@ -111,65 +116,40 @@ class AgreementAcknowledgeView(APIView):
 
 
 class AgreementUploadSignedView(APIView):
-    """Allow tenant or landlord to upload the signed agreement PDF."""
+    """A party may supply their own signature or edit witness details."""
 
     permission_classes = [IsAuthenticated]
 
-    def patch(self, request, *args, **kwargs):
-        agreement = get_object_or_404(Agreement, id=kwargs['id'])
-        if request.user != agreement.tenant and request.user != agreement.landlord:
-            return Response({'detail': 'You do not have access to this agreement.'}, status=status.HTTP_403_FORBIDDEN)
+    @transaction.atomic
+    def patch(self, request, id):
+        agreement = get_object_or_404(Agreement.objects.select_for_update(), pk=id)
+        if request.user not in (agreement.tenant, agreement.landlord):
+            return Response({'detail': 'You do not have access to this agreement.'}, status=403)
+        if agreement.status not in (Agreement.STATUS_ACTIVE, Agreement.STATUS_PENDING_ADVANCE):
+            return Response({'detail': 'This agreement is closed.'}, status=400)
 
-        file_url = request.data.get('signed_document_url', '')
-        if not file_url:
-            file_url = f"/media/agreements/signed_{agreement.id.hex[:8]}.pdf"
-
-        agreement.signed_document_url = file_url
-        agreement.signed_doc_status = 'uploaded_pending_ack'
-        agreement.rejection_reason = ''
-
-        # Save distinct signature image URLs depending on who signed
-        landlord_sig = request.data.get('landlord_signature_url')
-        tenant_sig = request.data.get('tenant_signature_url')
-
-        if landlord_sig:
-            agreement.landlord_signature_url = landlord_sig
-            agreement.landlord_acknowledged = True
-        if tenant_sig:
-            agreement.tenant_signature_url = tenant_sig
-            agreement.tenant_acknowledged = True
-
-        if request.user == agreement.tenant:
-            agreement.tenant_acknowledged = True
-            if file_url:
-                agreement.tenant_signature_url = file_url
-        elif request.user == agreement.landlord:
-            if landlord_sig or file_url:
-                agreement.landlord_acknowledged = True
-                agreement.landlord_signature_url = landlord_sig or file_url
-
-        # Update Witness 1 & Witness 2 legal details if provided in request
-        if 'witness1_name' in request.data:
-            agreement.witness1_name = request.data.get('witness1_name')
-        if 'witness1_citizenship' in request.data:
-            agreement.witness1_citizenship = request.data.get('witness1_citizenship')
-        if 'witness1_phone' in request.data:
-            agreement.witness1_phone = request.data.get('witness1_phone')
-
-        if 'witness2_name' in request.data:
-            agreement.witness2_name = request.data.get('witness2_name')
-        if 'witness2_citizenship' in request.data:
-            agreement.witness2_citizenship = request.data.get('witness2_citizenship')
-        if 'witness2_phone' in request.data:
-            agreement.witness2_phone = request.data.get('witness2_phone')
-
-        if agreement.tenant_acknowledged and agreement.landlord_acknowledged:
-            agreement.signed_doc_status = 'acknowledged'
-            if agreement.status != Agreement.STATUS_PENDING_ADVANCE:
-                agreement.status = Agreement.STATUS_ACTIVE
-
-        agreement.save()
-        return Response(AgreementDetailSerializer(agreement).data, status=status.HTTP_200_OK)
+        party = 'tenant' if request.user == agreement.tenant else 'landlord'
+        other = 'landlord' if party == 'tenant' else 'tenant'
+        if f'{other}_signature_url' in request.data:
+            return Response({'detail': 'You can only sign for yourself.'}, status=403)
+        serializer = AgreementSigningSerializer(agreement, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        changes = dict(serializer.validated_data)
+        signature = changes.pop(f'{party}_signature_url', None) or changes.pop('signed_document_url', None)
+        changes.pop('signed_document_url', None)
+        if signature:
+            changes[f'{party}_signature_url'] = signature
+            changes[f'{party}_acknowledged'] = True
+            changes['rejection_reason'] = ''
+            changes['signed_doc_status'] = (
+                'acknowledged' if getattr(agreement, f'{other}_acknowledged') else 'uploaded_pending_ack'
+            )
+        if not changes:
+            return Response({'detail': 'Provide a signature or witness details.'}, status=400)
+        for name, value in changes.items():
+            setattr(agreement, name, value)
+        agreement.save(update_fields=[*changes, 'updated_at'])
+        return Response(AgreementDetailSerializer(agreement).data)
 
 
 class AgreementTerminateView(APIView):
@@ -177,9 +157,10 @@ class AgreementTerminateView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def patch(self, request, *args, **kwargs):
         """Terminate an active agreement and make the property available again."""
-        agreement = get_object_or_404(Agreement, id=kwargs['id'])
+        agreement = get_object_or_404(Agreement.objects.select_for_update(), id=kwargs['id'])
         if request.user != agreement.tenant and request.user != agreement.landlord:
             return Response({'detail': 'You do not have access to this agreement.'}, status=status.HTTP_403_FORBIDDEN)
         if agreement.status != Agreement.STATUS_ACTIVE:
@@ -189,11 +170,15 @@ class AgreementTerminateView(APIView):
         if not serializer.is_valid():
             return Response({'detail': _serializer_detail_error(serializer)}, status=status.HTTP_400_BAD_REQUEST)
 
-        with transaction.atomic():
-            agreement.status = Agreement.STATUS_TERMINATED
-            agreement.save()
-            agreement.property.is_available = True
-            agreement.property.save()
+        agreement.status = Agreement.STATUS_TERMINATED
+        agreement.save(update_fields=['status', 'updated_at'])
+        from properties.models import Property
+        listing = Property.objects.select_for_update().get(pk=agreement.property_id)
+        if listing.verification_status == 'verified' and not listing.agreements.filter(
+            status__in=[Agreement.STATUS_ACTIVE, Agreement.STATUS_PENDING_ADVANCE],
+        ).exists():
+            listing.is_available = True
+            listing.save(update_fields=['is_available', 'updated_at'])
 
         return Response(AgreementDetailSerializer(agreement).data, status=status.HTTP_200_OK)
 
@@ -219,101 +204,31 @@ class AgreementPDFDownloadView(APIView):
 
 
 class AgreementPayAdvanceView(APIView):
-    """Allow tenant to pay the advance rent via eSewa within the 24-hour window to activate the agreement."""
+    """Create a checkout only while this tenant's reservation is valid."""
 
     permission_classes = [IsAuthenticated]
 
-    def post(self, request, *args, **kwargs):
-        from django.conf import settings
-        from django.utils import timezone
-        from rent_payments.models import EsewaPaymentLog, RentPayment
-        from rent_payments.esewa import generate_esewa_signature
+    @transaction.atomic
+    def post(self, request, id):
+        from rent_payments.esewa import create_checkout, require_gateway
+        from rent_payments.models import RentPayment
+        from rent_payments.settlement import payment_is_current
 
-        agreement = get_object_or_404(Agreement, id=kwargs['id'])
+        agreement = get_object_or_404(Agreement.objects.select_for_update(), pk=id)
         if request.user != agreement.tenant:
-            return Response({'detail': 'Only the tenant can pay the advance.'}, status=status.HTTP_403_FORBIDDEN)
-
+            return Response({'detail': 'Only the tenant can pay the advance.'}, status=403)
         if agreement.status != Agreement.STATUS_PENDING_ADVANCE:
-            return Response({'detail': 'This agreement does not require advance payment.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        if agreement.advance_payment_status == Agreement.ADVANCE_STATUS_PAID:
-            return Response({'detail': 'Advance payment has already been completed.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Check if the 24-hour window has expired
-        if agreement.advance_payment_deadline and timezone.now() > agreement.advance_payment_deadline:
-            # Auto-cancel: free the property and mark application as rejected
-            with transaction.atomic():
-                agreement.advance_payment_status = Agreement.ADVANCE_STATUS_EXPIRED
-                agreement.status = Agreement.STATUS_TERMINATED
-                agreement.save()
-
-                prop = agreement.property
-                prop.is_available = True
-                prop.save()
-
-                application = agreement.application
-                application.status = 'rejected'
-                application.save()
-
-            return Response(
-                {'detail': 'The 24-hour advance payment window has expired. The application has been auto-cancelled and the property is now available again.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # Create or reuse an unpaid RentPayment record for the advance
-        with transaction.atomic():
-            payment_month = agreement.start_date.replace(day=1)
-            payment, _created = RentPayment.objects.get_or_create(
-                agreement=agreement,
-                payment_month=payment_month,
-                defaults={
-                    'amount': agreement.advance_amount or agreement.rent_amount,
-                    'notes': 'Advance payment — agreement activation (via eSewa)',
-                    'late_fee': 0,
-                    'is_late': False,
-                },
-            )
-            # If already paid via eSewa, just activate
-            if payment.paid_at and payment.esewa_verified:
-                agreement.advance_payment_status = Agreement.ADVANCE_STATUS_PAID
-                agreement.status = Agreement.STATUS_ACTIVE
-                agreement.save()
-                return Response(AgreementDetailSerializer(agreement).data, status=status.HTTP_200_OK)
-
-            # Create eSewa payment log and generate signed form data
-            log = EsewaPaymentLog.objects.create(payment=payment)
-
-        amount = payment.amount
-        total_amount = payment.amount + payment.late_fee
-        signed_field_names = 'total_amount,transaction_uuid,product_code'
-        signature_message = (
-            f"total_amount={total_amount},"
-            f"transaction_uuid={log.transaction_uuid},"
-            f"product_code={settings.ESEWA_MERCHANT_ID}"
+            return Response({'detail': 'This agreement does not require an advance payment.'}, status=400)
+        if expire_advance(agreement):
+            return Response({'detail': 'The advance payment window expired. The reservation was cancelled.'}, status=400)
+        require_gateway()
+        payment, _ = RentPayment.objects.select_for_update().get_or_create(
+            agreement=agreement, payment_month=agreement.start_date.replace(day=1),
+            defaults={'amount': agreement.advance_amount or agreement.rent_amount, 'notes': 'Advance rent'},
         )
-        signature = generate_esewa_signature(settings.ESEWA_SECRET_KEY, signature_message)
-
-        return Response(
-            {
-                'payment_url': settings.ESEWA_PAYMENT_URL,
-                'payment_id': str(payment.id),
-                'agreement_id': str(agreement.id),
-                'form_data': {
-                    'amount': str(amount),
-                    'tax_amount': '0',
-                    'total_amount': str(total_amount),
-                    'transaction_uuid': log.transaction_uuid,
-                    'product_code': settings.ESEWA_MERCHANT_ID,
-                    'product_service_charge': '0',
-                    'product_delivery_charge': '0',
-                    'success_url': f"{settings.FRONTEND_URL}/payment/esewa/verify/",
-                    'failure_url': f"{settings.FRONTEND_URL}/payment/esewa/failure/",
-                    'signed_field_names': signed_field_names,
-                    'signature': signature,
-                },
-            },
-            status=status.HTTP_200_OK,
-        )
+        if not payment_is_current(agreement, payment, None, advance=True):
+            raise serializers.ValidationError({'detail': 'The advance cannot be paid. Please contact support.'})
+        return Response(create_checkout(payment, advance=True))
 
 
 class AgreementProposeRenewalView(APIView):
@@ -321,20 +236,22 @@ class AgreementProposeRenewalView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
-        agreement = get_object_or_404(Agreement, id=kwargs['id'])
+        agreement = get_object_or_404(Agreement.objects.select_for_update(), id=kwargs['id'])
         if request.user != agreement.tenant and request.user != agreement.landlord:
             return Response({'detail': 'Not authorized.'}, status=status.HTTP_403_FORBIDDEN)
+        if agreement.status != Agreement.STATUS_ACTIVE:
+            return Response({'detail': 'Only an active agreement can be renewed.'}, status=400)
 
-        try:
-            increase_percent = Decimal(str(request.data.get('increase_percent', 0)))
-        except Exception:
-            increase_percent = Decimal('0.00')
-
-        if increase_percent < 0 or increase_percent > 10:
-            return Response({'detail': 'Rent escalation percentage must be between 0% and 10%.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        proposed_rent = agreement.rent_amount * (Decimal('1.00') + (increase_percent / Decimal('100.00')))
+        if agreement.renewal_status == 'proposed':
+            return Response({'detail': 'A renewal proposal is already pending.'}, status=409)
+        increase_percent = serializers.DecimalField(
+            max_digits=5, decimal_places=2, min_value=0, max_value=10,
+        ).run_validation(request.data.get('increase_percent', 0))
+        proposed_rent = (agreement.rent_amount * (1 + increase_percent / 100)).quantize(Decimal('0.01'))
+        if proposed_rent >= Decimal('100000000'):
+            return Response({'detail': 'The proposed rent is too high.'}, status=400)
 
         agreement.renewal_status = 'proposed'
         agreement.renewal_proposed_by = request.user
@@ -350,10 +267,13 @@ class AgreementRespondRenewalView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
-        agreement = get_object_or_404(Agreement, id=kwargs['id'])
+        agreement = get_object_or_404(Agreement.objects.select_for_update(), id=kwargs['id'])
         if request.user != agreement.tenant and request.user != agreement.landlord:
             return Response({'detail': 'Not authorized.'}, status=status.HTTP_403_FORBIDDEN)
+        if agreement.status != Agreement.STATUS_ACTIVE:
+            return Response({'detail': 'Only an active agreement can be renewed.'}, status=400)
 
         if agreement.renewal_status != 'proposed':
             return Response({'detail': 'No pending renewal proposal for this agreement.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -388,6 +308,6 @@ class AgreementAdminListView(APIView):
         if not IsAdminUser().has_permission(request, self):
             return Response({'detail': 'Admin access required.'}, status=status.HTTP_403_FORBIDDEN)
 
-        agreements = Agreement.objects.all().order_by('-created_at')
+        agreements = Agreement.objects.select_related('tenant', 'landlord', 'property', 'renewal_proposed_by').order_by('-created_at')
         serializer = AgreementListSerializer(agreements, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)

@@ -1,10 +1,9 @@
-from datetime import date
-
 from rest_framework import serializers
 
 from agreements.models import Agreement
+from utilities.models import UtilityBill
 
-from .models import EsewaPaymentLog, RentPayment
+from .models import RentPayment
 
 
 class AgreementSummarySerializer(serializers.ModelSerializer):
@@ -32,6 +31,7 @@ class RentPaymentDetailSerializer(serializers.ModelSerializer):
             'agreement',
             'amount',
             'payment_month',
+            'bill',
             'paid_at',
             'receipt_no',
             'is_late',
@@ -45,77 +45,58 @@ class RentPaymentDetailSerializer(serializers.ModelSerializer):
         return obj.amount + obj.late_fee
 
 
-class RentPaymentCreateSerializer(serializers.ModelSerializer):
-    agreement = serializers.PrimaryKeyRelatedField(queryset=Agreement.objects.select_related('tenant', 'landlord', 'property'))
-
-    class Meta:
-        model = RentPayment
-        fields = ('agreement', 'payment_month', 'amount', 'notes')
-        validators = []
-
-    def validate_agreement(self, value):
-        request = self.context.get('request')
-        user = getattr(request, 'user', None)
-        if user != value.tenant:
-            raise serializers.ValidationError('You can only record payments for your own agreements.')
-        if value.status != Agreement.STATUS_ACTIVE:
-            raise serializers.ValidationError('This agreement is not active.')
-        return value
-
-    def validate_payment_month(self, value):
-        return value.replace(day=1)
-
-    def validate_amount(self, value):
-        if value <= 0:
-            raise serializers.ValidationError('Payment amount must be greater than zero.')
-        return value
+class RentPaymentCreateSerializer(serializers.Serializer):
+    # Validate inside the transaction that reserves the month. A browser's
+    # amount is only a cross-check, never the source of the amount to charge.
+    agreement = serializers.UUIDField()
+    payment_month = serializers.DateField()
+    bill = serializers.UUIDField(required=False)
+    amount = serializers.DecimalField(max_digits=10, decimal_places=2, required=False)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=1000)
 
     def validate(self, attrs):
-        agreement = attrs.get('agreement')
-        payment_month = attrs.get('payment_month')
-        if agreement and payment_month:
-            existing = RentPayment.objects.filter(agreement=agreement, payment_month=payment_month).first()
-            if existing:
-                if existing.paid_at:
-                    raise serializers.ValidationError('A payment has already been recorded and verified for this month.')
-                self.context['existing_payment'] = existing
+        agreement = Agreement.objects.select_for_update().filter(
+            pk=attrs['agreement'], tenant=self.context['request'].user, status=Agreement.STATUS_ACTIVE,
+        ).first()
+        if not agreement:
+            raise serializers.ValidationError('Choose an active agreement belonging to you.')
 
-            start_month = agreement.start_date.replace(day=1)
-            if payment_month < start_month:
-                raise serializers.ValidationError('Cannot record payment for a month before the lease start date.')
+        month = attrs['payment_month'].replace(day=1)
+        if not agreement.start_date.replace(day=1) <= month <= agreement.end_date.replace(day=1):
+            raise serializers.ValidationError('Choose a billing month within this lease.')
 
-            end_month = agreement.end_date.replace(day=1)
-            if payment_month > end_month:
-                raise serializers.ValidationError('Cannot record payment for a month past the lease expiration date.')
+        bills = list(UtilityBill.objects.select_for_update().filter(
+            agreement=agreement, billing_month__year=month.year, billing_month__month=month.month,
+        )[:2])
+        if len(bills) > 1:
+            raise serializers.ValidationError('There are multiple bills for this month. Contact the landlord.')
+        bill = bills[0] if bills else None
+        if 'bill' in attrs and (not bill or attrs['bill'] != bill.pk):
+            raise serializers.ValidationError('The bill does not match this agreement and billing month.')
+        if bill and bill.status == UtilityBill.STATUS_PAID:
+            raise serializers.ValidationError('This bill has already been paid.')
 
+        amount = bill.total_amount if bill else agreement.rent_amount
+        if amount <= 0 or attrs.get('amount', amount) != amount:
+            raise serializers.ValidationError('The amount does not match the current statement. Refresh and try again.')
+
+        existing = RentPayment.objects.select_for_update().filter(agreement=agreement, payment_month=month).first()
+        if existing:
+            if existing.paid_at or existing.esewa_verified:
+                raise serializers.ValidationError('This month has already been paid.')
+            if existing.amount != amount or existing.bill_id != (bill.pk if bill else None):
+                raise serializers.ValidationError('The existing payment differs from this statement. Contact support.')
+        self.existing = existing
+        attrs.update(agreement=agreement, payment_month=month, bill=bill, amount=amount)
         return attrs
 
     def create(self, validated_data):
-        existing = self.context.get('existing_payment')
-        if existing:
-            existing.amount = validated_data.get('amount', existing.amount)
-            existing.notes = validated_data.get('notes', existing.notes)
-            existing.save()
-            return existing
-        return super().create(validated_data)
+        return self.existing or RentPayment.objects.create(**validated_data)
 
 
-class EsewaInitiateSerializer(serializers.ModelSerializer):
-    payment = serializers.PrimaryKeyRelatedField(queryset=RentPayment.objects.select_related('agreement', 'agreement__tenant'))
-
-    class Meta:
-        model = EsewaPaymentLog
-        fields = ('payment',)
-
-    def validate_payment(self, value):
-        request = self.context.get('request')
-        user = getattr(request, 'user', None)
-        if user != value.agreement.tenant:
-            raise serializers.ValidationError('You can only initiate payments for your own agreements.')
-        if value.esewa_logs.filter(status=EsewaPaymentLog.STATUS_COMPLETE).exists():
-            raise serializers.ValidationError('This payment already has a completed eSewa log.')
-        return value
+class EsewaInitiateSerializer(serializers.Serializer):
+    payment = serializers.UUIDField()
 
 
 class EsewaCallbackSerializer(serializers.Serializer):
-    data = serializers.CharField()
+    data = serializers.CharField(max_length=8192, trim_whitespace=False)

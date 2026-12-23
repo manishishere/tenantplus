@@ -294,3 +294,40 @@ class AccountFlowTests(APITestCase):
         self.client.force_authenticate(get_user_model().objects.create_superuser('admin@example.test'))
         self.assertEqual(self.post('test-email', target).status_code, 200)
         self.assertEqual(len(mail.outbox), 2)
+
+
+class AdminReportingTests(APITestCase):
+    """Admin directory and dashboard figures stay correct in a fixed number of queries."""
+
+    def setUp(self):
+        from .models import UserDocument
+        User = get_user_model()
+        self.client.force_authenticate(User.objects.create_superuser('admin@example.test'))
+        for i in range(3):
+            user = User.objects.create_user(email=f't{i}@example.test', full_name=f'T{i}', role='tenant')
+            UserDocument.objects.create(user=user, status='approved')
+            UserDocument.objects.create(user=user, status='pending' if i == 0 else 'rejected')
+        User.objects.create_user(email='l@example.test', full_name='L', role='landlord', is_verified=True)
+
+    def test_user_directory_counts_documents_without_per_user_queries(self):
+        with self.assertNumQueries(1):
+            # Authentication is forced, so the only query is the directory itself.
+            response = self.client.get('/api/accounts/users/')
+        self.assertEqual(response.status_code, 200)
+        rows = {row['email']: row for row in response.data}
+        self.assertEqual(rows['t0@example.test']['doc_count'], 2)
+        self.assertTrue(rows['t0@example.test']['has_pending_kyc'])
+        self.assertFalse(rows['t1@example.test']['has_pending_kyc'])
+        self.assertEqual(rows['l@example.test']['doc_count'], 0)
+
+    def test_admin_dashboard_metrics(self):
+        response = self.client.get('/api/accounts/admin/dashboard/')
+        self.assertEqual(response.status_code, 200)
+        metrics = response.data['metrics']
+        self.assertEqual(metrics['total_users'], 5)
+        self.assertEqual(metrics['tenants_count'], 3)
+        self.assertEqual(metrics['landlords_count'], 1)
+        self.assertEqual(metrics['pending_kyc_count'], 1)
+        self.assertEqual(metrics['verified_users_count'], get_user_model().objects.filter(is_verified=True).count())
+        self.assertEqual((metrics['total_properties'], metrics['rented_properties']), (0, 0))
+        self.assertEqual(metrics['total_payments_count'], 0)

@@ -5,12 +5,14 @@ import hashlib
 import hmac
 import json
 import re
+from datetime import timedelta
 from decimal import Decimal
 from http.client import HTTPException
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from django.conf import settings
+from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
 from .models import EsewaPaymentLog
@@ -25,11 +27,24 @@ class PaymentUnavailable(APIException):
     default_detail = 'Online payments are not configured. No payment was made.'
 
 
-def require_gateway():
+def gateway_enabled():
     if not all(value.strip() for value in (
         settings.ESEWA_SECRET_KEY, settings.ESEWA_MERCHANT_ID,
         settings.ESEWA_PAYMENT_URL, settings.ESEWA_VERIFY_URL,
     )):
+        return False
+    if settings.DEBUG:
+        return True
+    return (
+        settings.ESEWA_MERCHANT_ID.upper() != 'EPAYTEST'
+        and settings.ESEWA_PAYMENT_URL.startswith('https://epay.esewa.com.np/')
+        and settings.ESEWA_VERIFY_URL.startswith('https://esewa.com.np/')
+        and settings.FRONTEND_URL.startswith('https://')
+    )
+
+
+def require_gateway():
+    if not gateway_enabled():
         raise PaymentUnavailable()
 
 
@@ -50,7 +65,15 @@ def create_checkout(payment, *, advance=False):
     ).exists():
         raise ValidationError({'detail': 'This payment has already been received or is under review.'})
     total = payment.amount + payment.late_fee
-    log = EsewaPaymentLog.objects.create(payment=payment, expected_total=total, is_advance=advance)
+    if total <= 0:
+        raise ValidationError({'detail': 'The payment total must be positive.'})
+    # A double click or two parallel requests should submit the same transaction.
+    log = payment.esewa_logs.filter(
+        status=EsewaPaymentLog.STATUS_PENDING, expected_total=total, is_advance=advance,
+        created_at__gte=timezone.now() - timedelta(minutes=1),
+    ).first()
+    if not log:
+        log = EsewaPaymentLog.objects.create(payment=payment, expected_total=total, is_advance=advance)
     form = {
         'amount': str(payment.amount),
         'tax_amount': '0',
@@ -75,6 +98,8 @@ def create_checkout(payment, *, advance=False):
 def _amount(value):
     # ePay may format the callback amount with thousands separators.
     text = str(value)
+    if len(text) > 32:
+        return None
     if not re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]{1,2})?', text):
         return None
     return Decimal(text.replace(',', ''))
@@ -89,7 +114,10 @@ def verify_esewa_signature(secret_key, data_dict):
     signature = data_dict.get('signature')
     if not isinstance(signature, str) or not signature.isascii() or _amount(data_dict.get('total_amount')) is None:
         return False
-    expected = generate_esewa_signature(secret_key, _message(CALLBACK_FIELDS, data_dict))
+    try:
+        expected = generate_esewa_signature(secret_key, _message(CALLBACK_FIELDS, data_dict))
+    except UnicodeEncodeError:
+        return False
     return hmac.compare_digest(expected, signature)
 
 

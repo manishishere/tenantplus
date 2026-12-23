@@ -190,7 +190,7 @@ export default function LandingPage() {
           </div>}
         </section>
         <section className="home-guide" id="guide">
-          <img src="/key_exchange.png" loading="lazy" alt="A landlord handing a tenant the keys to a home" />
+          <img src="/key_exchange.webp" width="900" height="900" loading="lazy" decoding="async" alt="A landlord handing a tenant the keys to a home" />
           <div>
             <h2>How it works</h2>
             <ol>

@@ -49,6 +49,8 @@ class NoticeListCreateView(APIView):
             queryset = queryset.filter(agreement__id=agreement_id)
         if notice_type:
             queryset = queryset.filter(notice_type=notice_type)
+        # The list serializer nests both relations; join them up front.
+        queryset = queryset.select_related('agreement', 'issued_by')
 
         paginator = NoticePagination()
         page = paginator.paginate_queryset(queryset, request, view=self)

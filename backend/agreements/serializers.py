@@ -1,3 +1,8 @@
+import base64
+from io import BytesIO
+
+from PIL import Image
+
 from rest_framework import serializers
 
 from applications.serializers import PropertySummarySerializer, TenantSummarySerializer
@@ -119,8 +124,40 @@ class AgreementDetailSerializer(serializers.ModelSerializer):
         return None
 
 
-class AgreementAcknowledgeSerializer(serializers.Serializer):
-    """Empty serializer used to trigger acknowledgment actions."""
+class SignatureField(serializers.CharField):
+    def __init__(self, **kwargs):
+        super().__init__(required=False, max_length=350000, **kwargs)
+
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        try:
+            if len(value) > self.max_length or not value.startswith('data:image/png;base64,'):
+                raise ValueError
+            raw = base64.b64decode(value.split(',', 1)[1], validate=True)
+            with Image.open(BytesIO(raw), formats=['PNG']) as image:
+                if image.width > 2048 or image.height > 1024:
+                    raise ValueError
+                image.load()
+                if not image.getbbox():
+                    raise ValueError
+        except (ValueError, OSError, Image.DecompressionBombError) as exc:
+            raise serializers.ValidationError('Draw or type a valid signature before signing.') from exc
+        return value
+
+
+class AgreementSigningSerializer(serializers.ModelSerializer):
+    landlord_signature_url = SignatureField()
+    tenant_signature_url = SignatureField()
+    # Older clients also send the signature in this field.
+    signed_document_url = SignatureField()
+
+    class Meta:
+        model = Agreement
+        fields = (
+            'landlord_signature_url', 'tenant_signature_url', 'signed_document_url',
+            'witness1_name', 'witness1_citizenship', 'witness1_phone',
+            'witness2_name', 'witness2_citizenship', 'witness2_phone',
+        )
 
 
 class AgreementTerminateSerializer(serializers.Serializer):

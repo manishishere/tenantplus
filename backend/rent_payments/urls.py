@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     ApplyLateFeeView,
+    PaymentHistoryView,
     EsewaInitiateView,
     EsewaVerifyView,
     RentPaymentDetailView,
@@ -13,6 +14,7 @@ from .views import (
 
 urlpatterns = [
     path('', RentPaymentListCreateView.as_view()),
+    path('history/', PaymentHistoryView.as_view()),
     path('summary/', RentPaymentSummaryView.as_view()),
     path('send-reminder/', SendRentReminderView.as_view()),
     path('esewa/initiate/', EsewaInitiateView.as_view()),

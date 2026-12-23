@@ -26,7 +26,10 @@ env = environ.Env()
 environ.Env.read_env(BASE_DIR.parent / '.env')
 
 
-DEBUG = env.bool('DEBUG', default=True)
+ON_RENDER = env.bool('RENDER', default=False)
+DEBUG = env.bool('DEBUG', default=not ON_RENDER)
+if ON_RENDER and DEBUG:
+    raise ImproperlyConfigured('Disable DEBUG on Render.')
 SECRET_KEY = env('SECRET_KEY', default='')
 if not SECRET_KEY:
     if not DEBUG:
@@ -81,6 +84,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'core.middleware.ApiResponseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
@@ -163,12 +167,15 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
+}
 
 MEDIA_URL = '/media/'
-MEDIA_ROOT = BASE_DIR / 'media'
+MEDIA_ROOT = Path(env('MEDIA_ROOT', default=str(BASE_DIR / 'media')))
 
 AUTH_USER_MODEL = 'accounts.User'
 
@@ -184,6 +191,11 @@ REST_FRAMEWORK = {
         'rest_framework.filters.SearchFilter',
         'rest_framework.filters.OrderingFilter',
     ],
+    # The browsable API is a development aid; production serves JSON only.
+    'DEFAULT_RENDERER_CLASSES': (
+        ['rest_framework.renderers.JSONRenderer', 'rest_framework.renderers.BrowsableAPIRenderer']
+        if DEBUG else ['rest_framework.renderers.JSONRenderer']
+    ),
 }
 
 SIMPLE_JWT = {
@@ -202,16 +214,25 @@ EMAIL_PORT = env.int('EMAIL_PORT', default=587)
 EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
 EMAIL_USE_SSL = env.bool('EMAIL_USE_SSL', default=False)
 EMAIL_TIMEOUT = env.int('EMAIL_TIMEOUT', default=10)
+# Render's free tier blocks outbound SMTP, so production mail goes over HTTPS
+# through Brevo whenever an API key is configured.
+BREVO_API_KEY = env('BREVO_API_KEY', default='')
 EMAIL_BACKEND = env(
     'EMAIL_BACKEND',
-    default='django.core.mail.backends.console.EmailBackend' if DEBUG else 'django.core.mail.backends.smtp.EmailBackend',
+    default=(
+        'core.mail.BrevoEmailBackend' if BREVO_API_KEY
+        else 'django.core.mail.backends.console.EmailBackend' if DEBUG
+        else 'django.core.mail.backends.smtp.EmailBackend'
+    ),
 )
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default=EMAIL_HOST_USER or 'TenantPlus <noreply@example.test>')
-FRONTEND_URL = env('FRONTEND_URL', default='http://localhost:5173').rstrip('/')
-ESEWA_MERCHANT_ID = env('ESEWA_MERCHANT_ID', default='EPAYTEST')
+FRONTEND_URL = env(
+    'FRONTEND_URL', default='http://localhost:5173' if DEBUG else 'https://tenantplus.vercel.app',
+).rstrip('/')
+ESEWA_MERCHANT_ID = env('ESEWA_MERCHANT_ID', default='EPAYTEST' if DEBUG else '')
 ESEWA_SECRET_KEY = env('ESEWA_SECRET_KEY', default='')
-ESEWA_PAYMENT_URL = env('ESEWA_PAYMENT_URL', default='https://rc-epay.esewa.com.np/api/epay/main/v2/form')
-ESEWA_VERIFY_URL = env('ESEWA_VERIFY_URL', default='https://rc.esewa.com.np/api/epay/transaction/status/')
+ESEWA_PAYMENT_URL = env('ESEWA_PAYMENT_URL', default='https://rc-epay.esewa.com.np/api/epay/main/v2/form' if DEBUG else '')
+ESEWA_VERIFY_URL = env('ESEWA_VERIFY_URL', default='https://rc.esewa.com.np/api/epay/transaction/status/' if DEBUG else '')
 
 # Only explicitly trusted frontends may make credentialed requests.
 CORS_ALLOWED_ORIGINS = env.list('CORS_ALLOWED_ORIGINS', default=[FRONTEND_URL])
@@ -222,11 +243,13 @@ CSRF_TRUSTED_ORIGINS = env.list('CSRF_TRUSTED_ORIGINS', default=CORS_ALLOWED_ORI
 COOKIE_SECURE = not DEBUG
 SESSION_COOKIE_SECURE = COOKIE_SECURE
 CSRF_COOKIE_SECURE = COOKIE_SECURE
-SESSION_COOKIE_SAMESITE = 'None' if COOKIE_SECURE else 'Lax'
-CSRF_COOKIE_SAMESITE = 'None' if COOKIE_SECURE else 'Lax'
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SECURE_SSL_REDIRECT = env.bool('SECURE_SSL_REDIRECT', default=not DEBUG)
 SECURE_HSTS_SECONDS = env.int('SECURE_HSTS_SECONDS', default=3600 if not DEBUG else 0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env.bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', default=False)
+SECURE_HSTS_PRELOAD = env.bool('SECURE_HSTS_PRELOAD', default=False)
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

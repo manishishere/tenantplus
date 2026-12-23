@@ -1,4 +1,3 @@
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
@@ -65,7 +64,8 @@ class UserProfileSerializer(serializers.ModelSerializer):
     kyc_status = serializers.SerializerMethodField()
 
     def get_checkout_enabled(self, user):
-        return bool(settings.ESEWA_SECRET_KEY)
+        from rent_payments.esewa import gateway_enabled
+        return gateway_enabled()
 
     def get_kyc_status(self, user):
         if user.is_verified:

@@ -19,8 +19,12 @@ export function parseApiError(error, fallbackMsg = 'An unexpected error occurred
     return fallbackMsg;
   }
 
+  // A server crash says nothing about what the user typed; don't blame their input.
+  const serverFailed = error.response?.status >= 500;
   if (typeof data === 'string') {
-    if (data.trim().startsWith('<')) return fallbackMsg;
+    if (data.trim().startsWith('<')) {
+      return serverFailed ? 'The server ran into a problem. Please try again in a few minutes.' : fallbackMsg;
+    }
     if (data.includes('token') || data.includes('Token')) return 'Your session has expired. Please sign in again.';
     return data;
   }
