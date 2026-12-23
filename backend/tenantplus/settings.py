@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -39,7 +40,14 @@ if not SECRET_KEY:
         pass
     SECRET_KEY = key_path.read_text().strip()
 
-ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1', '[::1]'])
+# Accept values pasted as URLs ("https://host/") as well as bare hostnames.
+ALLOWED_HOSTS = [
+    re.sub(r'^https?://|/+$', '', host.strip())
+    for host in env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1', '[::1]'])
+]
+# Render supplies the service's public hostname; trust it without manual setup.
+if env('RENDER_EXTERNAL_HOSTNAME', default=''):
+    ALLOWED_HOSTS.append(env('RENDER_EXTERNAL_HOSTNAME'))
 TEST_RUNNER = 'core.runner.BackendTestRunner'
 
 
