@@ -6,7 +6,7 @@ import { productionApiBase } from './src/utils/apiBase.js'
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const config = JSON.parse(readFileSync(new URL('./vercel.json', import.meta.url), 'utf8'))
-  const proxy = config.rewrites.find(rule => rule.source === '/api/:path*')
+  const proxy = config.rewrites.find(rule => rule.source === '/api/(.*)')
   const apiBase = mode === 'production'
     ? productionApiBase(env.VITE_API_BASE_URL, proxy?.destination, env.VERCEL === '1')
     : env.VITE_API_BASE_URL || '/api'

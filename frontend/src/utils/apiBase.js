@@ -15,5 +15,5 @@ export function productionApiBase(value, proxyTarget, onVercel) {
     throw new Error(message)
   }
   const base = url.href.replace(/\/$/, '')
-  return onVercel && proxyTarget === base + '/:path*' ? '/api' : base
+  return onVercel && proxyTarget === base + '/$1' ? '/api' : base
 }

@@ -1,10 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "skipTrailingSlashRedirect": true,
   "rewrites": [
     {
-      "source": "/api/:path*",
-      "destination": "https://tenantplus-backend.onrender.com/api/:path*"
+      "source": "/api/(.*)",
+      "destination": "https://tenantplus-backend.onrender.com/api/$1"
     },
     {
       "source": "/(.*)",
